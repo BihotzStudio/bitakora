@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'" />
+  <title>Bitakora · Primeros pasos</title>
+  <style>
+    :root {
+      --bg: #fbfaf7; --card: #ffffff; --line: #e7e5df; --ink: #1f1e1b; --muted: #6f6b63;
+      --accent: #4a7c59; --accent-soft: #e6efe7; --err: #c4453c;
+      font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #262626; --card: #2f2f2f; --line: #3d3d3d; --ink: #ececec; --muted: #a0a0a0; --accent: #6fae7c; --accent-soft: #2f3d32; --err: #e0645a; }
+    }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); }
+    body { display: flex; flex-direction: column; -webkit-app-region: drag; }
+    *, *::before, *::after { box-sizing: border-box; }
+    main { flex: 1; overflow-x: hidden; overflow-y: auto; padding: 32px 40px 16px; -webkit-app-region: no-drag; }
+    .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+    .brand img { width: 44px; height: 44px; border-radius: 12px; }
+    h1 { font: 600 26px Georgia, 'Iowan Old Style', serif; margin: 0; }
+    p.lead { color: var(--muted); margin: 6px 0 24px; line-height: 1.5; }
+    label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+    .row { display: flex; gap: 8px; }
+    input[type=text] { flex: 1; min-width: 0; font: 14px inherit; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); color: var(--ink); }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .check { display: flex; gap: 8px; align-items: center; font-weight: 400; margin-top: 16px; }
+    button { font: 600 14px inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 9px; padding: 9px 14px; cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; border-color: transparent; padding: 11px 22px; }
+    button:disabled { opacity: .5; cursor: default; }
+    footer { padding: 14px 40px 22px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 16px; -webkit-app-region: no-drag; }
+    footer .note { color: var(--muted); font-size: 12px; flex: 1; }
+    ol.phases { list-style: none; padding: 0; margin: 8px 0 0; }
+    ol.phases li { display: flex; gap: 10px; align-items: center; padding: 8px 0; color: var(--muted); }
+    ol.phases li .dot { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; flex: none; }
+    ol.phases li.on { color: var(--ink); font-weight: 600; }
+    ol.phases li.on .dot { border-color: var(--accent); border-top-color: transparent; animation: spin 1s linear infinite; }
+    ol.phases li.done .dot { background: var(--accent); border-color: var(--accent); }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .status { margin-top: 18px; font-size: 13px; color: var(--muted); min-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar { height: 6px; background: var(--accent-soft); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+    .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+    .bar.indeterminate i { width: 30%; animation: slide 1.4s ease-in-out infinite; }
+    @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+    .error { color: var(--err); white-space: pre-wrap; font-size: 12.5px; background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; margin-top: 16px; max-height: 180px; overflow: auto; }
+    [hidden] { display: none !important; }
+    h2 { font-size: 15px; font-weight: 600; margin: 26px 0 2px; }
+    .models { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 8px 12px; align-items: center; margin: 12px 0 6px; }
+    .models label { margin: 0; font-weight: 400; }
+    select { width: 100%; min-width: 0; text-overflow: ellipsis; font: 13.5px inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); color: var(--ink); }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand"><img src="../assets/icon.svg" alt="" /><h1>Bienvenido a Bitakora</h1></div>
+    <p class="lead">Notas de tus reuniones, escritas en tu ordenador. Nada sale de él: la transcripción y la IA funcionan en local.</p>
+
+    <section id="form">
+      <label for="name">Tu nombre</label>
+      <div class="row"><input type="text" id="name" /></div>
+      <div class="hint">Así apareces en las transcripciones.</div>
+
+      <label for="vault">Carpeta de las notas</label>
+      <div class="row"><input type="text" id="vault" /><button id="pick">Cambiar…</button></div>
+      <div class="hint">Notas en Markdown. Puedes abrir esta carpeta como vault en Obsidian.</div>
+
+      <label class="check"><input type="checkbox" id="startup" checked /> Abrir Bitakora al iniciar Windows, para detectar las reuniones</label>
+
+      <h2>Modelos de IA</h2>
+      <div class="hint" id="hw"></div>
+      <div class="models">
+        <label for="llm_model">Notas y chat</label><select id="llm_model"></select>
+        <label for="fast_llm_model">Avisos y resúmenes</label><select id="fast_llm_model"></select>
+        <label for="whisper_model">Transcripción en directo</label><select id="whisper_model"></select>
+        <label for="final_model">Transcripción final</label><select id="final_model"></select>
+      </div>
+      <div class="hint">Solo se descargan los modelos elegidos. Se pueden cambiar cuando quieras en Ajustes y el nuevo se descarga solo.</div>
+    </section>
+
+    <section id="progress" hidden>
+      <ol class="phases">
+        <li><span class="dot"></span>Componentes de la app (Python)</li>
+        <li><span class="dot"></span>Modelos de lenguaje (Ollama)</li>
+        <li><span class="dot"></span>Modelos de transcripción y voces</li>
+        <li><span class="dot"></span>Últimos ajustes</li>
+      </ol>
+      <div class="status" id="status"></div>
+      <div class="bar indeterminate" id="bar"><i></i></div>
+      <div class="error" id="error" hidden></div>
+    </section>
+  </main>
+  <footer>
+    <span class="note" id="note">Se descargarán unos <b id="total">…</b>. Tarda según tu conexión; puedes seguir usando el ordenador.</span>
+    <button class="primary" id="go">Instalar y empezar</button>
+  </footer>
+  <script src="setup.js"></script>
+</body>
+</html>

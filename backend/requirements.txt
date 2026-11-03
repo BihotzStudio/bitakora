@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+faster-whisper>=1.1
+PyAudioWPatch
+numpy
+scipy
+httpx
+msal
+icalendar
+recurring-ical-events
+jiwer
+sherpa-onnx
+uiautomation

@@ -1,0 +1,20 @@
+{
+  "_comment": "Models Bitakora offers, read by the first-run setup (app/electron/setup.cjs), the backend and Ajustes. Sizes are download sizes in GB; min_vram is the NVIDIA memory (GB) a model is recommended from.",
+  "llm": [
+    {"id": "qwen3:14b", "label": "Qwen3 14B", "note": "Las mejores notas", "size_gb": 9.3, "min_vram": 11},
+    {"id": "qwen3:8b", "label": "Qwen3 8B", "note": "Buen equilibrio", "size_gb": 5.2, "min_vram": 7},
+    {"id": "qwen3:4b", "label": "Qwen3 4B", "note": "Ligero, también sin GPU", "size_gb": 2.6, "min_vram": 0}
+  ],
+  "fast_llm": [
+    {"id": "qwen3:8b", "label": "Qwen3 8B", "note": "Avisos más finos", "size_gb": 5.2, "min_vram": 11},
+    {"id": "qwen3:4b", "label": "Qwen3 4B", "note": "Rápido y ligero", "size_gb": 2.6, "min_vram": 0}
+  ],
+  "embed": {"id": "bge-m3", "label": "BGE-M3", "note": "Búsqueda en tus notas", "size_gb": 1.2},
+  "whisper": [
+    {"id": "large-v3-turbo", "label": "Whisper large-v3-turbo", "note": "Rápido (GPU)", "size_gb": 1.6, "min_vram": 4},
+    {"id": "large-v3", "label": "Whisper large-v3", "note": "Más preciso (GPU)", "size_gb": 3.1, "min_vram": 7},
+    {"id": "medium", "label": "Whisper medium", "note": "Para CPU", "size_gb": 1.5, "min_vram": 0},
+    {"id": "small", "label": "Whisper small", "note": "Muy ligero (CPU)", "size_gb": 0.5, "min_vram": 0}
+  ],
+  "voices": {"label": "Separación de voces", "size_gb": 0.04}
+}

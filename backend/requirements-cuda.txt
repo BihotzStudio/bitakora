@@ -1,0 +1,3 @@
+# Only with an NVIDIA GPU: CUDA libraries for faster-whisper (ctranslate2).
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*

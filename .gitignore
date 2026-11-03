@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+
+app/build/
+app/release/
+correccion_*.txt
+.claude/
+app/release-next/

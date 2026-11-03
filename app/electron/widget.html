@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'" />
+  <title>Bitakora</title>
+  <style>
+    :root { --bg: #fbfaf7; --line: rgba(0, 0, 0, 0.1); --green: #4a7c59; --red: #c4453c; --btn: #efece5; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #2a2a2a; --line: rgba(255, 255, 255, 0.12); --green: #5f9a71; --red: #e0645a; --btn: #383838; }
+    }
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+    .pill {
+      position: absolute; inset: 4px; display: flex; align-items: center; justify-content: space-between; padding: 0 5px;
+      background: var(--bg); border: 1px solid var(--line); border-radius: 22px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18); -webkit-app-region: drag;
+    }
+    .logo { width: 30px; height: 30px; border-radius: 9px; display: block; }
+    .pill.rec .logo { box-shadow: 0 0 0 2px var(--red); animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes pulse { 50% { box-shadow: 0 0 0 2px transparent; } }
+    button {
+      -webkit-app-region: no-drag; width: 34px; height: 34px; border: 0; border-radius: 50%; cursor: pointer;
+      display: grid; place-items: center; background: var(--green); padding: 0;
+    }
+    button:disabled { opacity: 0.55; cursor: default; }
+    button.stop { background: var(--btn); }
+    button svg { display: block; }
+  </style>
+</head>
+<body>
+  <div class="pill" id="pill">
+    <img class="logo" src="../assets/icon.svg" alt="" />
+    <button id="act"></button>
+  </div>
+  <script src="widget.js"></script>
+</body>
+</html>

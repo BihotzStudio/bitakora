@@ -1,0 +1,80 @@
+{
+  "name": "bitakora",
+  "productName": "Bitakora",
+  "version": "0.1.0",
+  "private": true,
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env VITE_DEV=1 electron .\"",
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "dist": "vite build && electron-builder --win nsis --publish never"
+  },
+  "dependencies": {
+    "@tiptap/extension-placeholder": "^2.11.5",
+    "@tiptap/extension-task-item": "^2.11.5",
+    "@tiptap/extension-task-list": "^2.11.5",
+    "@tiptap/react": "^2.11.5",
+    "@tiptap/starter-kit": "^2.11.5",
+    "dompurify": "^3.4.17",
+    "electron-updater": "^6.8.11",
+    "marked": "^15.0.7",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tiptap-markdown": "^0.8.10"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^33.4.0",
+    "electron-builder": "^25.1.8",
+    "vite": "^6.1.0",
+    "wait-on": "^8.0.2"
+  },
+  "description": "Local, private meeting notes for Windows: transcription, notes and Obsidian, all on your computer.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BihotzStudio/bitakora.git"
+  },
+  "homepage": "https://github.com/BihotzStudio/bitakora",
+  "author": "Bitakora contributors",
+  "build": {
+    "appId": "com.bitakora.app",
+    "productName": "Bitakora",
+    "copyright": "Bitakora contributors",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "assets/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../backend",
+        "to": "backend",
+        "filter": [
+          "*.py",
+          "*.json",
+          "requirements*.txt"
+        ]
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Bitakora",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

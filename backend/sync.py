@@ -1,0 +1,208 @@
+"""Two-way sync with the Obsidian vault.
+
+Every file the app writes is tracked with the hash of what was written. A file whose content no longer
+matches was edited in Obsidian:
+- meeting notes: the edit is imported into the app (title, summary, decisions, notes and ticked tasks);
+- daily journals: the edit is imported and the day is no longer regenerated automatically;
+- transcripts: marked as edited (not imported) so they are not overwritten without a backup.
+Before the app overwrites content the user changed, the file is copied to %APPDATA%/MeetingNotes/obsidian_backups.
+"""
+import hashlib
+import os
+import shutil
+import threading
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+import config
+import obsidian
+
+BACKUP_DIR = config.APP_DIR / "obsidian_backups"
+POLL_SECONDS = 30  # cheap (one stat per tracked file), and any app write imports pending edits first anyway
+
+
+def sha(text):
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+def _read(path):
+    return Path(path).read_text("utf-8", errors="replace")
+
+
+def _key(path):
+    return str(Path(path))
+
+
+class Sync:
+    def __init__(self, store, emit, on_change=lambda kind, ref, path: None):
+        self.store = store
+        self.emit = emit
+        self.on_change = on_change  # e.g. reindex the file for search
+        self.lock = threading.RLock()
+
+    # ---------- writing (app -> Obsidian) ----------
+    def backup(self, path, text):
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        dest = BACKUP_DIR / f"{Path(path).stem} · {datetime.now():%Y-%m-%d %H%M%S}.md"
+        dest.write_text(text, "utf-8")
+        print(f"sync: copia de seguridad de tu versión editada → {dest}", flush=True)
+        return dest
+
+    def user_edited(self, path):
+        """True if the file differs from what the app last wrote/imported (or exists but was never tracked)."""
+        path = _key(path)
+        if not os.path.exists(path):
+            return False
+        t = self.store.tracked(path)
+        return t is None or sha(_read(path)) != t["hash"]
+
+    def write(self, path, text, kind, ref):
+        path = _key(path)
+        with self.lock:
+            if os.path.exists(path):
+                current = _read(path)
+                t = self.store.tracked(path)
+                if current != text and (t is None or sha(current) != t["hash"]):
+                    self.backup(path, current)  # we are about to replace something the user wrote
+            Path(path).write_text(text, "utf-8")
+            self.store.track_file(path, kind, ref, sha(text), os.path.getmtime(path))
+
+    def remove(self, path):
+        path = _key(path)
+        with self.lock:
+            if os.path.exists(path):
+                if self.user_edited(path):
+                    self.backup(path, _read(path))
+                os.remove(path)
+            self.store.untrack(path)
+
+    def io(self):
+        sync = self
+
+        class SyncIO(obsidian.PlainIO):
+            def write(self, path, text, kind, ref):
+                sync.write(path, text, kind, ref)
+
+            def remove(self, path):
+                sync.remove(path)
+        return SyncIO()
+
+    # ---------- reading (Obsidian -> app) ----------
+    def pull_meeting(self, mid, path=None):
+        """Imports pending Obsidian edits of a meeting note. Returns True if something was imported."""
+        m = self.store.get_meeting(mid)
+        if not m:
+            return False
+        path = path or m.get("obsidian_path")
+        if not path or not os.path.exists(path) or not self.user_edited(path):
+            return False
+        with self.lock:
+            text = _read(path)
+            parsed = obsidian.parse_meeting_note(text)
+            if not parsed:  # no longer in our format: keep it as the user left it, stop treating it as ours
+                print(f"sync: {path} ya no tiene el formato de nota de reunión; no se importa", flush=True)
+                self.store.track_file(_key(path), "meeting", mid, sha(text), os.path.getmtime(path), edited=1)
+                return False
+            meta = dict(m.get("meta") or {})
+            meta.update({"resumen": parsed["resumen"], "decisiones": parsed["decisiones"],
+                         "fm_extra": parsed["fm_extra"], "tags": parsed["tags"],
+                         "obsidian_edited": True})  # regenerating must back this version up
+            fields = {"enhanced_md": parsed["notes_md"], "summary": parsed["resumen"], "meta": meta}
+            if parsed["title"] and parsed["title"] != m["title"]:
+                fields["title"] = parsed["title"]
+            self.store.update_meeting(mid, **fields)
+            self.store.track_file(_key(path), "meeting", mid, sha(text), os.path.getmtime(path))
+        print(f"sync: importados cambios de Obsidian en «{parsed['title'] or m['title']}»", flush=True)
+        self.emit("meeting_synced", {"meeting_id": mid, "title": fields.get("title", m["title"])})
+        self.on_change("meeting", mid, path)
+        return True
+
+    def pull_daily(self, day, path):
+        import daily
+        with self.lock:
+            text = _read(path)
+            md = daily.parse_daily(text)
+            rec = self.store.get_daily(day)
+            if rec:
+                self.store.save_daily(day, md, rec["meeting_ids"], _key(path))
+            self.store.track_file(_key(path), "daily", day, sha(text), os.path.getmtime(path), edited=1)
+        print(f"sync: importados cambios de Obsidian en el diario {day} (ya no se regenera solo)", flush=True)
+        self.emit("daily", {"date": day, "state": "synced"})
+        self.on_change("daily", day, path)
+
+    def daily_edited(self, day):
+        t = next((t for t in self.store.tracked() if t["kind"] == "daily" and t["ref"] == day), None)
+        return bool(t and (t["edited"] or self.user_edited(t["path"])))
+
+    # ---------- watcher ----------
+    def baseline(self):
+        """Files written before sync existed are adopted as-is (assumed in sync with the app)."""
+        v = obsidian.vault()
+        for m in self.store.list_meetings():
+            p = m.get("obsidian_path")
+            if p and os.path.exists(p) and not self.store.tracked(_key(p)):
+                self.store.track_file(_key(p), "meeting", m["id"], sha(_read(p)), os.path.getmtime(p))
+                tp = v / obsidian.TRANSCRIPTS / Path(p).name
+                if tp.exists() and not self.store.tracked(_key(tp)):
+                    self.store.track_file(_key(tp), "transcript", m["id"], sha(_read(tp)), os.path.getmtime(tp))
+        for p in (v / "Diario").glob("*.md") if (v / "Diario").is_dir() else []:
+            if not self.store.tracked(_key(p)):
+                self.store.track_file(_key(p), "daily", p.stem, sha(_read(p)), os.path.getmtime(p))
+
+    def poll_once(self):
+        for t in self.store.tracked():
+            path = t["path"]
+            try:
+                if not os.path.exists(path):
+                    self._missing(t)
+                    continue
+                mtime = os.path.getmtime(path)
+                if abs(mtime - (t["mtime"] or 0)) < 0.001:
+                    continue
+                text = _read(path)
+                if sha(text) == t["hash"]:  # touched (e.g. OneDrive sync) but same content
+                    self.store.track_file(path, t["kind"], t["ref"], t["hash"], mtime, t["edited"])
+                    continue
+                if t["kind"] == "meeting":
+                    self.pull_meeting(t["ref"], path)
+                elif t["kind"] == "daily":
+                    self.pull_daily(t["ref"], path)
+                else:  # transcript: remember it was edited so a rewrite keeps a backup
+                    self.store.track_file(path, t["kind"], t["ref"], t["hash"], mtime, edited=1)
+                    print(f"sync: transcripción editada en Obsidian: {Path(path).name}", flush=True)
+            except Exception:
+                traceback.print_exc()
+
+    def _missing(self, t):
+        """A tracked file disappeared: renamed/moved (found again by id) or deleted in Obsidian."""
+        self.store.untrack(t["path"])
+        if t["kind"] != "meeting":
+            return
+        m = self.store.get_meeting(t["ref"])
+        if not m or m.get("obsidian_path") != t["path"]:
+            return
+        found = obsidian.find_meeting_note(t["ref"])
+        if found:
+            print(f"sync: nota movida/renombrada en Obsidian → {found}", flush=True)
+            self.store.update_meeting(t["ref"], obsidian_path=str(found))
+            self.store.track_file(_key(found), "meeting", t["ref"], "", 0)  # empty hash: next poll imports it
+        else:
+            print(f"sync: nota borrada en Obsidian: {t['path']} (no se volverá a crear sola)", flush=True)
+            meta = dict(m.get("meta") or {})
+            meta["obsidian_deleted"] = True
+            self.store.update_meeting(t["ref"], obsidian_path=None, meta=meta)
+            self.emit("meeting_synced", {"meeting_id": t["ref"], "title": m["title"]})
+
+    def run_forever(self):
+        try:
+            self.baseline()
+        except Exception:
+            traceback.print_exc()
+        while True:
+            time.sleep(POLL_SECONDS)
+            try:
+                self.poll_once()
+            except Exception:
+                traceback.print_exc()
