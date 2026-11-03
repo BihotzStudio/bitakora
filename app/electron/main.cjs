@@ -20,7 +20,8 @@ app.setPath('userData', process.env.BITAKORA_PROFILE
 // another backend, which would fail on the port and replace the API token file.
 const isPrimary = app.requestSingleInstanceLock();
 if (!isPrimary) app.quit();
-app.setAppUserModelId('com.bitakora.app');
+const APP_ID = 'com.bitakora.app';
+app.setAppUserModelId(APP_ID);
 
 const setup = require('./setup.cjs');
 
@@ -421,8 +422,22 @@ ipcMain.handle('update-install', async () => {
   return { ok: true };
 });
 
+// Run from source, Electron adds a Start Menu shortcut "Electron.lnk" for its notifications, with this app's ID
+// and Electron's logo; the taskbar takes the icon from it. Give it Bitakora's (installed builds use Bitakora.exe).
+function fixDevShortcutIcon() {
+  if (process.platform !== 'win32' || app.isPackaged) return;
+  const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Electron.lnk');
+  const icon = path.join(ASSETS, 'icon.ico');
+  try {
+    const s = shell.readShortcutLink(lnk);
+    if (s.appUserModelId === APP_ID && s.icon !== icon) shell.writeShortcutLink(lnk, 'update', { icon, iconIndex: 0 });
+  } catch { /* not created yet */ }
+}
+
 app.whenReady().then(() => {
   if (!isPrimary) return;
+  fixDevShortcutIcon();
+  setTimeout(fixDevShortcutIcon, 60 * 1000);  // in case this run's first notification creates it
   if (setup.needsSetup()) createSetupWindow();
   else if (setup.packagesOutdated()) {
     createSetupWindow('update');
