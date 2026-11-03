@@ -147,7 +147,6 @@ class Recorder:
         with self.lock:
             if self.recording:
                 raise RuntimeError("Ya hay una grabación en curso")
-            s = config.get()
             meeting = self.store.get_meeting(meeting_id)
             if not meeting:
                 raise RuntimeError("Reunión no encontrada")
@@ -160,7 +159,8 @@ class Recorder:
             self.started_at = t0
             folder = config.AUDIO_DIR / meeting_id
             folder.mkdir(parents=True, exist_ok=True)
-            self.writers = {name: audio.TrackWriter(folder / f"{int(t0 * 1000)}_{name}.wav", t0) for name in ("me", "them")}
+            self.writers = {name: audio.TrackWriter(folder / f"{int(t0 * 1000)}_{name}.wav", t0, fill_gaps=name == "them")
+                            for name in ("me", "them")}
             self.sources = []
             self.mic_silent_since, self.mic_warned = None, False
             self.last_speech = None
@@ -172,8 +172,8 @@ class Recorder:
                 self.meeting_id = None
                 raise
             fields = {"status": "recording", "end_ts": None}
-            if not self.store.segments(meeting_id):
-                fields["start_ts"] = time.time()
+            if not self.store.segments(meeting_id) and not (folder / "mix.wav").exists() and len(list(folder.glob("*_me.wav"))) <= 1:
+                fields["start_ts"] = t0  # the audio's own start: playback and transcript stay in sync
             self.store.update_meeting(meeting_id, **fields)
             self._stop_evt.clear()
             threading.Thread(target=self.transcriber.load, daemon=True).start()
@@ -211,7 +211,8 @@ class Recorder:
         if mic and now - mic.last_cb > 5 and now - self.last_restart > 10:
             print(f"audio: el micrófono dejó de enviar datos hace {now - mic.last_cb:.0f}s, reabriendo", flush=True)
             with self.lock:
-                if not self.recording:
+                # stop() may have run while waiting for the lock: never reopen streams nothing would close.
+                if not self.recording or self._stop_evt.is_set() or not self.sources:
                     return
                 for src in self.sources:
                     src.stop()
@@ -274,6 +275,11 @@ class Recorder:
         text = glossary.apply_corrections(text)  # the user's learned fixes, live too
         now = time.time()
         src = job["source"]
+        if job["meeting_id"] != self.meeting_id:
+            # Transcribed after its meeting ended (slow queue): saved, but kept out of the new meeting's echo
+            # removal and recall.
+            self.store.add_segment(job["meeting_id"], src, job["start"], job["end"], text)
+            return
         # Without headphones the mic also picks up the speakers: drop "me" lines that echo "them".
         for t, s, txt, sid in list(self.recent):
             if now - t > 20 or s == src:

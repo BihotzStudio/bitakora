@@ -38,11 +38,12 @@ def load_model(name=None):
     name = name or config.get()["final_model"]
     import models
     models.wait_ready(name)
-    try:
-        return WhisperModel(name, device="cuda", compute_type="float16")
-    except Exception:
-        traceback.print_exc()
-        return WhisperModel(name, device="cpu", compute_type="int8")
+    if config.get()["whisper_device"] == "cuda":
+        try:
+            return WhisperModel(name, device="cuda", compute_type="float16")
+        except Exception:
+            traceback.print_exc()
+    return WhisperModel(name, device="cpu", compute_type="int8")
 
 
 def options(meeting, use_glossary=True):

@@ -64,7 +64,9 @@ class Sync:
             if os.path.exists(path):
                 current = _read(path)
                 t = self.store.tracked(path)
-                if current != text and (t is None or sha(current) != t["hash"]):
+                # User text: changed since the app wrote it, or imported from Obsidian (edited=1), which may hold
+                # parts the app does not parse (lines above "## Notas", extra sections…).
+                if current != text and (t is None or sha(current) != t["hash"] or t["edited"]):
                     self.backup(path, current)  # we are about to replace something the user wrote
             Path(path).write_text(text, "utf-8")
             self.store.track_file(path, kind, ref, sha(text), os.path.getmtime(path))
@@ -113,7 +115,7 @@ class Sync:
             if parsed["title"] and parsed["title"] != m["title"]:
                 fields["title"] = parsed["title"]
             self.store.update_meeting(mid, **fields)
-            self.store.track_file(_key(path), "meeting", mid, sha(text), os.path.getmtime(path))
+            self.store.track_file(_key(path), "meeting", mid, sha(text), os.path.getmtime(path), edited=1)
         print(f"sync: importados cambios de Obsidian en «{parsed['title'] or m['title']}»", flush=True)
         self.emit("meeting_synced", {"meeting_id": mid, "title": fields.get("title", m["title"])})
         self.on_change("meeting", mid, path)
@@ -148,11 +150,24 @@ class Sync:
                 if tp.exists() and not self.store.tracked(_key(tp)):
                     self.store.track_file(_key(tp), "transcript", m["id"], sha(_read(tp)), os.path.getmtime(tp))
         for p in (v / "Diario").glob("*.md") if (v / "Diario").is_dir() else []:
-            if not self.store.tracked(_key(p)):
+            if not self.store.tracked(_key(p)) and "type: diario" in _read(p)[:300]:
                 self.store.track_file(_key(p), "daily", p.stem, sha(_read(p)), os.path.getmtime(p))
 
     def poll_once(self):
-        for t in self.store.tracked():
+        tracked = self.store.tracked()
+        missing = [t for t in tracked if not os.path.exists(t["path"])]
+        vault_root = Path(config.get()["vault_path"])
+        # The whole vault moved (renamed folder, OneDrive moving Documents) or most files vanished at once: that
+        # is not the user deleting notes one by one. Wait until the vault is back or the setting is fixed.
+        if missing and (not vault_root.is_dir() or (len(missing) >= 5 and len(missing) > len(tracked) // 2)):
+            if not getattr(self, "_vault_warned", False):
+                self._vault_warned = True
+                print(f"sync: faltan {len(missing)} de {len(tracked)} archivos del vault ({vault_root}); "
+                      "¿se ha movido la carpeta? No se marcan como borrados", flush=True)
+                self.emit("vault_missing", {"path": str(vault_root), "missing": len(missing)})
+            return
+        self._vault_warned = False
+        for t in tracked:
             path = t["path"]
             try:
                 if not os.path.exists(path):
@@ -186,7 +201,9 @@ class Sync:
         found = obsidian.find_meeting_note(t["ref"])
         if found:
             print(f"sync: nota movida/renombrada en Obsidian → {found}", flush=True)
-            self.store.update_meeting(t["ref"], obsidian_path=str(found))
+            meta = dict(m.get("meta") or {})
+            meta["user_moved"] = True  # rewrites keep the user's file name and folder
+            self.store.update_meeting(t["ref"], obsidian_path=str(found), meta=meta)
             self.store.track_file(_key(found), "meeting", t["ref"], "", 0)  # empty hash: next poll imports it
         else:
             print(f"sync: nota borrada en Obsidian: {t['path']} (no se volverá a crear sola)", flush=True)

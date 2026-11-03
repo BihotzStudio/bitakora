@@ -68,7 +68,8 @@ def generate(store, event):
                                     f"({datetime.fromtimestamp(event['start_ts']).strftime('%d/%m/%Y %H:%M')})\n"
                                     f"Asistentes: {', '.join(event.get('attendees') or []) or 'desconocidos'}\n\n"
                                     + "\n\n".join(blocks)},
-    ], model=s["fast_llm_model"], num_ctx=8192, max_tokens=500).strip()
+    ], model=s["fast_llm_model"], num_ctx=8192, max_tokens=500)
+    md = notes.strip_media(md).strip()
     sources = [{"meeting_id": m["id"], "title": m["title"], "start_ts": m["start_ts"]} for m in past]
     store.save_brief(event["id"], md, sources)
     return {"md": md, "sources": sources}

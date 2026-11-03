@@ -39,6 +39,8 @@ from sync import Sync
 
 @asynccontextmanager
 async def lifespan(_app):
+    # Only the running server writes it: a script that merely imports this module must not replace the token.
+    (config.APP_DIR / "api_token").write_text(API_TOKEN, "utf-8")
     hub.loop = asyncio.get_running_loop()
     bg(reindex_forever)
     bg(finalpass.cleanup_old_audio)
@@ -67,15 +69,15 @@ app = FastAPI(lifespan=lifespan)
 # The API holds every meeting and transcript, so only the Bitakora app may use it: any web page open in a browser
 # can also send requests to 127.0.0.1. Every request needs the per-launch token the desktop app passes in
 # BITAKORA_TOKEN (also written to api_token in the data folder, readable only by this Windows user, for scripts).
-API_TOKEN = os.environ.get("BITAKORA_TOKEN") or secrets.token_urlsafe(32)
-(config.APP_DIR / "api_token").write_text(API_TOKEN, "utf-8")
+API_TOKEN = os.environ.get("BITAKORA_TOKEN") or secrets.token_urlsafe(32)  # written to api_token when serving
 APP_ORIGINS = ["file://", "null", "http://localhost:5173"]  # the packaged UI (file://) and the Vite dev server
 ALLOWED_HOSTS = {"127.0.0.1:8765", "localhost:8765"}  # anything else is DNS rebinding
 
 
 def _authorized(headers, query):
     token = headers.get("x-bitakora-token") or query.get("token") or ""
-    return secrets.compare_digest(token, API_TOKEN) and headers.get("host", "") in ALLOWED_HOSTS
+    return (secrets.compare_digest(token.encode("utf-8"), API_TOKEN.encode("utf-8"))
+            and headers.get("host", "") in ALLOWED_HOSTS)
 
 
 @app.middleware("http")
@@ -144,8 +146,26 @@ def write_note(meeting, transcript=None, force=False, pull=True):
     Pending edits made in Obsidian are imported first so they end up in the rewritten note.
     A note the user deleted in Obsidian is only recreated when forced (regenerating the notes)."""
     mid = meeting["id"]
-    if pull and sync.pull_meeting(mid):
-        meeting = store.get_meeting(mid)
+    with _note_lock(mid):
+        return _write_note(mid, transcript, force, pull)
+
+
+_note_locks = {}
+_note_locks_guard = threading.Lock()
+
+
+def _note_lock(mid):
+    """Two quick changes (ticking two tasks) start two rewrites: they must not finish out of order."""
+    with _note_locks_guard:
+        return _note_locks.setdefault(mid, threading.Lock())
+
+
+def _write_note(mid, transcript, force, pull):
+    if pull:
+        sync.pull_meeting(mid)
+    meeting = store.get_meeting(mid)  # the latest version, not the caller's snapshot
+    if not meeting:
+        return None
     meta = dict(meeting.get("meta") or {})
     if meta.get("obsidian_deleted") and not force:
         return None
@@ -204,7 +224,8 @@ def run_enhance(mid):
         while recorder.recording:
             status("En cola: se escribirán al terminar la reunión en curso")
             time.sleep(5)
-        recorder.transcriber.unload()  # free VRAM for the bigger LLM
+        if not recorder.recording:  # a meeting may have started meanwhile: it needs the live model
+            recorder.transcriber.unload()  # free VRAM for the bigger LLM
         llm_model = config.get()["llm_model"]
         models.wait_ready(llm_model, on_wait=lambda pct: status(f"Descargando el modelo {llm_model}… {pct}%"))
         status("Preparando…")
@@ -269,7 +290,8 @@ def finalize_transcript(meeting, status, force=False):
         last_session = finalpass.sessions(mid)[-1][0]
         if final and not force and max(s["start"] for s in final) >= last_session:
             return False
-        recorder.transcriber.unload()
+        if not recorder.recording:
+            recorder.transcriber.unload()
         t = time.time()
         # Voices the user has named help Whisper spell those names right.
         segs, voices = finalpass.run({**meeting, "_names": [n for n, _ in store.voices()]}, status)
@@ -397,7 +419,11 @@ def resume_pending():
             if needs_final:
                 finalize_transcript(full, lambda msg, mid=m["id"]: hub.emit(
                     "enhance", {"meeting_id": mid, "state": "running", "message": msg}))
-            run_enhance(m["id"])  # rewrites the notes from the better transcript
+                hub.emit("enhance", {"meeting_id": m["id"], "state": "idle"})
+            if needs_notes:
+                run_enhance(m["id"])
+            elif needs_final and full.get("enhanced_md") and full.get("obsidian_path"):
+                write_note(full)  # the better transcript in Obsidian; the notes the user has stay as they are
     # Journals missing for recent days with finished meetings.
     recent = {meeting_day(m) for m in store.list_meetings() if m["start_ts"] > time.time() - 14 * 86400}
     recent |= {d for d in store.day_notes_dates() if d >= (date.today() - timedelta(days=14)).isoformat()}
@@ -549,8 +575,14 @@ def name_speaker(mid: str, key: str, body: dict = Body(...)):
     new_label = name or f"Persona {key[1:]}"
     if old_label != new_label:
         pattern = re.compile(rf"(?<!\w){re.escape(old_label)}(?!\w)")
+        meta = dict(m.get("meta") or {})
+        if isinstance(meta.get("resumen"), str):
+            meta["resumen"] = pattern.sub(new_label, meta["resumen"])
+        for k in ("decisiones", "personas"):
+            if isinstance(meta.get(k), list):
+                meta[k] = [pattern.sub(new_label, x) if isinstance(x, str) else x for x in meta[k]]
         store.update_meeting(mid, enhanced_md=pattern.sub(new_label, m.get("enhanced_md") or ""),
-                             summary=pattern.sub(new_label, m.get("summary") or ""))
+                             summary=pattern.sub(new_label, m.get("summary") or ""), meta=meta)
     if m.get("enhanced_md") and m.get("obsidian_path"):
         bg(write_note, store.get_meeting(mid))  # transcript in Obsidian shows the new name
     if name and store.get_daily(meeting_day(m)):
@@ -613,11 +645,14 @@ def record_start(mid: str):
 
 
 @app.post("/record/stop")
-def record_stop():
+def record_stop(source: str = ""):
+    """source says who asked (app, widget, suspend), to tell an accidental stop from a real one in the log."""
     mid = recorder.meeting_id
     if not mid:
         return {"ok": False}
-    print(f"grabación {mid} parada a mano", flush=True)
+    origin = {"app": "botón de la app", "widget": "botón flotante", "suspend": "el ordenador se suspende"}.get(
+        source, source[:20] or "desconocido")
+    print(f"grabación {mid} parada a mano ({origin})", flush=True)
     bg(stop_and_enhance, mid)
     return {"ok": True, "meeting_id": mid}
 
@@ -674,6 +709,14 @@ def transcripts(q: str = "", limit: int = 200):
                      "match": [pos - a + (1 if a else 0), len(needle)]})
     hits.sort(key=lambda h: (-h["start_ts"], h["offset"]))
     return hits[:limit]
+
+
+def _day(day):
+    """A YYYY-MM-DD from a URL, or a 400."""
+    try:
+        return date.fromisoformat(day)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Fecha no válida")
 
 
 def _snippet(text, pos, n, before=70, after=110):
@@ -894,21 +937,28 @@ def reindex():
 
 @app.get("/daynotes/{day}")
 def daynotes_get(day: str):
-    date.fromisoformat(day)
+    _day(day)
     rec = daynotes.open_day(store, day)
     return {**rec, "today": daynotes.today(), "busy": day_notes_busy.locked()}
 
 
 @app.put("/daynotes/{day}")
 def daynotes_put(day: str, body: dict = Body(...)):
-    date.fromisoformat(day)
+    _day(day)
     todos = body.get("todos")
     if todos is not None:
         todos = [{"id": t.get("id") or daynotes.new_todo("", day)["id"], "text": str(t.get("text", "")).strip(),
-                  "done": bool(t.get("done")), "since": t.get("since") or day,
+                  "done": bool(t.get("done")), "since": _valid_since(t.get("since"), day),
                   **({"meeting_id": t["meeting_id"], "meeting_title": t.get("meeting_title", "")} if t.get("meeting_id") else {})}
                  for t in todos if str(t.get("text", "")).strip()]
     return store.save_day_notes(day, todos=todos, notes_md=body.get("notes_md"))
+
+
+def _valid_since(value, day):
+    try:
+        return date.fromisoformat(str(value)).isoformat()
+    except (TypeError, ValueError):
+        return day
 
 
 @app.post("/daynotes/add")
@@ -938,7 +988,7 @@ def daynotes_add(body: dict = Body(...)):
 
 @app.post("/daynotes/{day}/process")
 def daynotes_process(day: str):
-    date.fromisoformat(day)
+    _day(day)
     bg(process_day_notes, day)
     return {"ok": True}
 
@@ -981,7 +1031,7 @@ def daily_get(day: str):
 
 @app.post("/daily/{day}/generate")
 def daily_generate(day: str):
-    date.fromisoformat(day)
+    _day(day)
     request_daily(day, force=True)
     return {"ok": True}
 

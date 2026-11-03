@@ -54,12 +54,19 @@ export default function DayNotesView({ refreshKey, onOpenMeeting }) {
   recRef.current = rec;
 
   useEffect(() => {
-    api.get(`/daynotes/${day}`).then(setRec).catch(() => {});
+    // Arrows clicked quickly: only the answer for the day now shown counts.
+    let current = true;
+    setRec((r) => (r && r.date === day ? r : null));
+    api.get(`/daynotes/${day}`).then((x) => { if (current) setRec(x); }).catch(() => {});
+    return () => { current = false; };
   }, [day, refreshKey]);
 
+  // Saved to the day those todos belong to (rec.date), not the day being switched to.
   const saveTodos = (todos) => {
-    setRec((r) => ({ ...r, todos }));
-    api.put(`/daynotes/${day}`, { todos }).catch(() => {});
+    const r = recRef.current;
+    if (!r) return;
+    setRec((x) => (x && x.date === r.date ? { ...x, todos } : x));
+    api.put(`/daynotes/${r.date}`, { todos }).catch(() => {});
   };
   const saveNotes = useCallback((md) => {
     const r = recRef.current;

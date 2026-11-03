@@ -73,6 +73,9 @@ export default function App() {
   const selectedRef = useRef(null);
   selectedRef.current = selectedId;
   const speakingRef = useRef(null); // who Teams last showed as speaking
+  const [backendError, setBackendError] = useState(null);
+  useEffect(() => window.desktop?.onBackendDown?.(setBackendError), []);
+  useEffect(() => { if (online) setBackendError(null); }, [online]);
 
   const loadMeetings = useCallback(() => api.get('/meetings').then(setMeetings).catch(() => {}), []);
   const loadEvents = useCallback((refresh = false) =>
@@ -319,7 +322,7 @@ export default function App() {
       focusSegmentId={focusSegmentId}
       onPatch={(p) => patchCurrent(current.id, p)}
       onStart={() => startRecording(current.id)}
-      onStop={() => api.post('/record/stop')}
+      onStop={() => api.post('/record/stop?source=app')}
       onEnhance={() => {
         if (current.meta?.obsidian_edited && !confirm('Has editado esta nota en Obsidian. Al regenerarla se reemplazará (se guarda una copia de tu versión). ¿Continuar?')) return;
         api.post(`/meetings/${current.id}/enhance`);
@@ -373,6 +376,7 @@ export default function App() {
             onSettings={() => setSettingsOpen(true)}
             onShowAll={() => go('meetings')}
             showBriefs={settings?.briefs !== false}
+            backendError={backendError}
           />
         ) : view === 'daily' ? (
           <DailyView refreshKey={dailyKey} onOpenMeeting={openMeeting} />

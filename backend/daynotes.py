@@ -55,7 +55,11 @@ def _upsert_topic_entry(name, day, content, day_link):
     """Adds (or replaces, if reprocessed) this day's block in a topic note, under '## Notas'."""
     path = obsidian.vault() / obsidian.TOPICS / f"{obsidian.safe_name(name, 60)}.md"
     start, end = _marker(day)
-    text = path.read_text("utf-8") if path.exists() else f"---\ntype: tema\n---\n# {path.stem}\n"
+    try:
+        text = path.read_text("utf-8") if path.exists() else f"---\ntype: tema\n---\n# {path.stem}\n"
+    except UnicodeDecodeError:
+        print(f"daynotes: {path} no está en UTF-8; no se modifica", flush=True)
+        return
     text = re.sub(rf"\n?{re.escape(start)}.*?{re.escape(end)}\n?", "\n", text, flags=re.S)
     block = (f"{start}\n### {datetime.fromisoformat(day):%d/%m/%Y} · {day_link}\n{content.strip()}\n{end}\n")
     if "\n## Notas\n" in text:
@@ -73,7 +77,10 @@ def _remove_old_entries(day, keep):
     for p in (obsidian.vault() / obsidian.TOPICS).glob("*.md"):
         if p.stem in keep:
             continue
-        text = p.read_text("utf-8")
+        try:
+            text = p.read_text("utf-8")
+        except UnicodeDecodeError:
+            continue
         if start in text:
             p.write_text(re.sub(rf"\n?{re.escape(start)}.*?{re.escape(end)}\n?", "\n", text, flags=re.S), "utf-8")
 
@@ -93,6 +100,9 @@ def process(store, day, io=None):
             {"role": "user", "content": f"Temas existentes: {', '.join(topics[-150:]) or '—'}\n\n"
                                         f"Notas del {day}:\n{notes}"},
         ], json_mode=True, max_tokens=2000, temperature=0.2)
+        if not isinstance(res, dict) or "_raw" in res:
+            # Unreadable (truncated) answer: try again later rather than wiping the day's saved blocks.
+            raise RuntimeError("El modelo devolvió una respuesta incompleta; se reintentará")
     entries = [e for e in (res.get("entradas") or []) if isinstance(e, dict) and e.get("tema") and e.get("contenido")]
 
     # The day's own note: the user's notes and TODOs as they were, plus links to what was saved.

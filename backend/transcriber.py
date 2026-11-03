@@ -49,15 +49,20 @@ class Transcriber:
         self.q = queue.Queue()
         self.model = None
         self.device = None
+        self.loaded = None  # (model name, device setting) the loaded model was made for
         self.lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True, name="transcriber").start()
 
     def load(self):
+        """The model for the current settings: another model or device chosen in Ajustes is loaded instead."""
         with self.lock:
-            if self.model is not None:
-                return
-            from faster_whisper import WhisperModel
             s = config.get()
+            wanted = (s["whisper_model"], s["whisper_device"])
+            if self.model is not None and self.loaded == wanted:
+                return self.model
+            self.model = None
+            gc.collect()
+            from faster_whisper import WhisperModel
             self.on_status("loading")
             import models
             models.wait_ready(s["whisper_model"])  # just chosen in Ajustes and still downloading
@@ -70,11 +75,18 @@ class Transcriber:
             if self.model is None:
                 self.model = WhisperModel(s["whisper_model"], device="cpu", compute_type="int8")
                 self.device = "cpu"
+            self.loaded = wanted
             self.on_status("ready")
+            return self.model
 
     def unload(self):
+        """Frees the GPU for the notes model. Never while a recording is transcribing: the meeting after this one
+        may already have started (back-to-back calls)."""
         with self.lock:
+            if self.q.unfinished_tasks:
+                return
             self.model = None
+            self.loaded = None
             gc.collect()
 
     def submit(self, job):
@@ -93,10 +105,10 @@ class Transcriber:
         while True:
             job = self.q.get()
             try:
-                self.load()
+                model = self.load()  # a local reference: unload() can't pull it away mid-transcription
                 s = config.get()
                 lang = s["language"] or None
-                segs, _ = self.model.transcribe(
+                segs, _ = model.transcribe(
                     job["audio"], language=lang if lang != "auto" else None, beam_size=5, vad_filter=True,
                     condition_on_previous_text=False, initial_prompt=job.get("prompt") or None,
                 )

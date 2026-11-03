@@ -16,13 +16,15 @@ FRAME_S = FRAME / TARGET_SR
 
 _pa = None
 _pa_lock = threading.Lock()
+_open_streams = 0  # terminating PyAudio closes every stream: never while recording
 
 
 def pa(reset=False):
-    """Shared PyAudio instance. reset=True re-enumerates devices (e.g. a headset was plugged in)."""
+    """Shared PyAudio instance. reset=True re-enumerates devices (e.g. a headset was plugged in), but only when no
+    stream is open: opening Ajustes during a meeting used to cut the recording."""
     global _pa
     with _pa_lock:
-        if reset and _pa is not None:
+        if reset and _pa is not None and _open_streams == 0:
             _pa.terminate()
             _pa = None
         if _pa is None:
@@ -74,6 +76,7 @@ class AudioSource:
     """Captures one device, downmixes to mono 16 kHz float32 and hands blocks to on_audio(name, samples)."""
 
     def __init__(self, name, device_index, on_audio):
+        global _open_streams
         self.name = name
         self.on_audio = on_audio
         self.last_cb = time.time()  # watchdog: a microphone delivers continuously, even in silence
@@ -83,9 +86,36 @@ class AudioSource:
         self.rate = int(info["defaultSampleRate"])
         g = math.gcd(TARGET_SR, self.rate)
         self.up, self.down = TARGET_SR // g, self.rate // g
-        self.stream = p.open(format=pyaudio.paInt16, channels=self.channels, rate=self.rate, input=True,
-                             input_device_index=device_index, frames_per_buffer=int(self.rate * 0.1),
-                             stream_callback=self._cb, start=False)
+        # Resampling each 100 ms block on its own leaves a click at every block edge: blocks are resampled with
+        # the previous samples as context and the output is delayed by `ctx` input samples (a few ms).
+        self.ctx = self.down * max(1, math.ceil(64 / self.down))
+        self.tail = np.zeros(2 * self.ctx, dtype=np.float32)
+        with _pa_lock:
+            _open_streams += 1
+        self.closed = False
+        try:
+            self.stream = p.open(format=pyaudio.paInt16, channels=self.channels, rate=self.rate, input=True,
+                                 input_device_index=device_index, frames_per_buffer=int(self.rate * 0.1),
+                                 stream_callback=self._cb, start=False)
+        except Exception:
+            self._release()
+            raise
+
+    def _release(self):
+        global _open_streams
+        with _pa_lock:
+            if not self.closed:
+                self.closed = True
+                _open_streams -= 1
+
+    def _resample(self, x):
+        if self.up == self.down:
+            return x
+        buf = np.concatenate([self.tail, x])
+        self.tail = buf[-2 * self.ctx:]
+        y = resample_poly(buf, self.up, self.down)
+        a = self.ctx * self.up // self.down
+        return y[a:a + len(x) * self.up // self.down]
 
     def _cb(self, data, frames, time_info, status):
         self.last_cb = time.time()
@@ -93,7 +123,7 @@ class AudioSource:
             x = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
             if self.channels > 1:
                 x = x.reshape(-1, self.channels).mean(axis=1)
-            y = x if self.up == self.down else resample_poly(x, self.up, self.down)
+            y = self._resample(x)
             self.on_audio(self.name, y.astype(np.float32))
         except Exception:
             traceback.print_exc()
@@ -108,16 +138,20 @@ class AudioSource:
             self.stream.close()
         except Exception:
             pass
+        finally:
+            self._release()
 
 
 class TrackWriter:
     """Writes one track to a 16 kHz mono WAV aligned to wall-clock time.
 
-    WASAPI loopback delivers nothing while the system is silent, so gaps are filled with zeros;
-    that keeps both tracks on the same timeline as the session start `t0`.
+    WASAPI loopback delivers nothing while the system is silent, so its gaps are filled with zeros; that keeps
+    both tracks on the same timeline as the session start `t0`. A microphone delivers continuously, so its gaps
+    are not filled: after a stall it sends the buffered audio late, and padding then shifted the whole track.
     """
 
-    def __init__(self, path, t0):
+    def __init__(self, path, t0, fill_gaps=True):
+        self.fill_gaps = fill_gaps
         self.f = wave.open(str(path), "wb")
         self.f.setnchannels(1)
         self.f.setsampwidth(2)
@@ -132,7 +166,7 @@ class TrackWriter:
                 return
             start = int((t_end - self.t0) * TARGET_SR) - len(samples)
             gap = start - self.pos
-            if gap > TARGET_SR // 4:
+            if self.fill_gaps and gap > TARGET_SR // 4:
                 self.f.writeframes(np.zeros(gap, dtype=np.int16).tobytes())
                 self.pos += gap
             self.f.writeframes((np.clip(samples, -1, 1) * 32767).astype(np.int16).tobytes())

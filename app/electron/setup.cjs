@@ -2,11 +2,11 @@
 //   1. uv (Astral) -> a private Python 3.12 + the backend's packages (CUDA ones only with an NVIDIA GPU)
 //   2. Ollama (if missing) + the language models that fit this computer
 //   3. Whisper and voice-separation models, the notes folder and the first settings
-const { app } = require('electron');
+const { app, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 const UV_URL = 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip';
 const OLLAMA_URL = 'https://ollama.com/download/OllamaSetup.exe';
@@ -48,6 +48,14 @@ function log(line) {
   fs.appendFileSync(SETUP_LOG, `${new Date().toISOString()} ${line}\n`);
 }
 
+const children = new Set(); // installers running now: stopped if the setup window is closed
+
+/** Stops whatever the setup started (closing the window mid-install must not leave pip or Ollama running). */
+function stopChildren() {
+  for (const p of children) { try { p.kill(); } catch { /* already gone */ } }
+  children.clear();
+}
+
 /** Runs a program; each stdout/stderr line goes to onLine. Rejects with the last lines on a non-zero exit. */
 function run(cmd, args, { cwd, onLine, env } = {}) {
   return new Promise((resolve, reject) => {
@@ -55,6 +63,8 @@ function run(cmd, args, { cwd, onLine, env } = {}) {
     const p = spawn(cmd, args, {
       cwd, windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', ...env },
     });
+    children.add(p);
+    p.on('close', () => children.delete(p));
     const tail = [];
     const feed = (d) => d.toString().split(/\r?\n|\r/).filter(Boolean).forEach((l) => {
       log(l);
@@ -69,19 +79,36 @@ function run(cmd, args, { cwd, onLine, env } = {}) {
   });
 }
 
+/**
+ * Downloads with Chromium's network stack (net.fetch), which follows the Windows proxy settings: Node's own
+ * fetch ignores them and failed on corporate networks. A full disk rejects instead of hanging.
+ */
 async function download(url, dest, onPct) {
-  const res = await fetch(url, { redirect: 'follow' });
+  let res;
+  try {
+    res = await net.fetch(url, { redirect: 'follow' });
+  } catch (e) {
+    throw new Error(`Sin conexión para descargar ${url}: ${e.message}`);
+  }
   if (!res.ok) throw new Error(`No se pudo descargar ${url} (${res.status})`);
   const total = Number(res.headers.get('content-length')) || 0;
   const tmp = `${dest}.part`;
   const out = fs.createWriteStream(tmp);
+  const failed = new Promise((_, reject) => out.on('error', reject));
+  failed.catch(() => {});
   let done = 0;
-  for await (const chunk of res.body) {
-    out.write(chunk);
-    done += chunk.length;
-    if (total) onPct?.(Math.round((done * 100) / total));
+  try {
+    for await (const chunk of res.body) {
+      if (!out.write(chunk)) await Promise.race([new Promise((r) => out.once('drain', r)), failed]);
+      done += chunk.length;
+      if (total) onPct?.(Math.round((done * 100) / total));
+    }
+    await Promise.race([new Promise((r) => out.end(r)), failed]);
+  } catch (e) {
+    out.destroy();
+    fs.rmSync(tmp, { force: true });
+    throw new Error(e.code === 'ENOSPC' ? 'No queda espacio en el disco.' : `Error al descargar ${url}: ${e.message}`);
   }
-  await new Promise((r) => out.end(r));
   fs.renameSync(tmp, dest);
 }
 
@@ -103,6 +130,8 @@ async function ollamaUp() {
 
 function ollamaExe() {
   const candidates = [path.join(local, 'Programs', 'Ollama', 'ollama.exe'), path.join(process.env.ProgramFiles || '', 'Ollama', 'ollama.exe')];
+  // Installed with winget, scoop or in another folder: whatever is on the PATH.
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) if (dir) candidates.push(path.join(dir, 'ollama.exe'));
   return candidates.find((p) => fs.existsSync(p));
 }
 
@@ -160,20 +189,26 @@ async function bootstrap(args, step) {
 // ---------- models: only the ones chosen on the setup screen are downloaded ----------
 const catalog = () => JSON.parse(fs.readFileSync(path.join(backendDir(), 'models.json'), 'utf-8'));
 
-/** NVIDIA memory in GB (0 without an NVIDIA GPU), read before Python exists. */
+/** NVIDIA memory in GB (0 without an NVIDIA GPU), read before Python exists. Async: it can take seconds. */
+let vramCache = null;
 function nvidiaVramGb() {
-  try {
-    const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe');
-    const out = require('child_process').execFileSync(fs.existsSync(exe) ? exe : 'nvidia-smi',
-      ['--query-gpu=memory.total', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 10000 }).toString();
-    return Math.max(0, ...out.split(/\s+/).filter(Boolean).map(Number)) / 1024;
-  } catch { return 0; }
+  if (vramCache) return vramCache;
+  const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe');
+  vramCache = new Promise((resolve) => {
+    execFile(fs.existsSync(exe) ? exe : 'nvidia-smi', ['--query-gpu=memory.total', '--format=csv,noheader,nounits'],
+      { windowsHide: true, timeout: 10000 }, (err, out) => {
+        // "[N/A]" or other text on some drivers: only numbers count.
+        const mb = err ? [] : String(out).split(/\s+/).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+        resolve(mb.length ? Math.max(...mb) / 1024 : 0);
+      });
+  });
+  return vramCache;
 }
 
 /** Models that fit this computer (same rule as backend/models.py). */
 function recommendedModels(vram) {
   const c = catalog();
-  const pick = (items) => items.find((m) => (m.min_vram || 0) <= vram).id;
+  const pick = (items) => (items.find((m) => (m.min_vram || 0) <= vram) || items[items.length - 1]).id;
   return {
     llm_model: pick(c.llm), fast_llm_model: pick(c.fast_llm),
     whisper_model: vram >= 4 ? 'large-v3-turbo' : 'small',
@@ -186,18 +221,37 @@ function recommendedModels(vram) {
  * Installs everything. choices: {name, vault_path, startup, models: {llm_model, fast_llm_model, whisper_model,
  * final_model, final_pass}}. step(label, pct|null) reports progress; phase(n) marks which of the 4 phases runs.
  */
+/**
+ * The Windows proxy (as Chromium resolves it) for uv, pip and the Python downloads, which only read the
+ * HTTPS_PROXY variable: without it they fail on corporate networks.
+ */
+async function applySystemProxy() {
+  if (process.env.HTTPS_PROXY || process.env.https_proxy) return;
+  try {
+    const { session } = require('electron');
+    const rule = await session.defaultSession.resolveProxy('https://pypi.org');
+    const m = /PROXY\s+([^;\s]+)/i.exec(rule || '');
+    if (m) {
+      process.env.HTTPS_PROXY = process.env.HTTP_PROXY = `http://${m[1]}`;
+      log(`proxy del sistema: ${m[1]}`);
+    }
+  } catch { /* no proxy information */ }
+}
+
 async function runSetup(choices, step, phase) {
   log(`=== setup ${app.getVersion()} ${JSON.stringify(choices)}`);
+  await applySystemProxy();
   phase(0);
   const py = pythonPath();
   if (!fs.existsSync(py)) {
     const uv = await ensureUv(step);
     step('Preparando Python 3.12', null);
-    await run(uv, ['venv', '--python', '3.12', '--seed', path.join(RUNTIME_DIR, 'python')], {
+    // Bitakora's own Python: one installed by the user could be uninstalled later and break the app.
+    await run(uv, ['venv', '--python', '3.12', '--python-preference', 'only-managed', '--seed', path.join(RUNTIME_DIR, 'python')], {
       env: { UV_PYTHON_INSTALL_DIR: path.join(RUNTIME_DIR, 'pythons') },
     });
   }
-  const vram = nvidiaVramGb();
+  const vram = await nvidiaVramGb();
   const gpu = vram >= 4;
   const models = { ...recommendedModels(vram), ...(choices.models || {}) };
   step('Instalando los componentes de Bitakora (la primera vez tarda unos minutos)', null);
@@ -251,6 +305,7 @@ function packagesOutdated() {
 }
 
 async function updatePackages(step) {
+  await applySystemProxy();
   let cuda = readSettings().whisper_device === 'cuda';
   try { cuda = JSON.parse(fs.readFileSync(STAMP, 'utf-8')).cuda; } catch { /* no stamp yet: go by the settings */ }
   log(`=== updating packages for ${app.getVersion()}`);
@@ -279,7 +334,7 @@ function whisperCached(ids) {
 /** Defaults shown on the setup screen, before anything is installed, plus what is already on this computer. */
 async function defaults() {
   const docs = app.getPath('documents');
-  const vram = nvidiaVramGb();
+  const vram = await nvidiaVramGb();
   const c = catalog();
   let installed = await ollamaModels();
   const running = installed !== null;
@@ -297,4 +352,4 @@ async function defaults() {
   };
 }
 
-module.exports = { needsSetup, runSetup, defaults, pythonPath, backendDir, packagesOutdated, updatePackages, DATA_DIR };
+module.exports = { stopChildren, needsSetup, runSetup, defaults, pythonPath, backendDir, packagesOutdated, updatePackages, DATA_DIR };

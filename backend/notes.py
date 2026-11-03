@@ -165,6 +165,7 @@ def find_corrections(segments, on_status):
             # Corrections are a nice-to-have: never let them block the notes.
             print("corrections skipped:", e)
             continue
+        res = res if isinstance(res, dict) else {}
         pairs = res.get("correcciones") if isinstance(res.get("correcciones"), dict) else {}
         if "_raw" in res:  # truncated JSON: salvage the complete pairs
             pairs = dict(_PAIR_RE.findall(res["_raw"]))
@@ -223,12 +224,57 @@ def enhance(meeting, segments, on_status, on_delta):
     # "Ellos"/"Responsable" are speaker labels or the prompt's placeholder, not owners: keep just the action.
     enhanced = re.sub(r"^(\s*[-*]\s+\[[ xX]\]\s+)\*\*(Ellos|Responsable|Yo)\*\*\s*:\s*", r"\1", enhanced, flags=re.M | re.I)
 
+    enhanced = strip_media(enhanced)
+
     on_status("Extrayendo temas y personas…")
-    meta = llm.chat([
-        {"role": "system", "content": META_SYSTEM},
-        {"role": "user", "content": f"{context}\n\n## Notas\n{strip_sources(enhanced)}"},
-    ], json_mode=True, num_ctx=16384)
-    return enhanced, meta or {}, transcript
+    try:
+        meta = llm.chat([
+            {"role": "system", "content": META_SYSTEM},
+            {"role": "user", "content": f"{context}\n\n## Notas\n{strip_sources(enhanced)}"},
+        ], json_mode=True, num_ctx=16384)
+    except Exception:
+        # The notes took minutes to write: a failed metadata step must not throw them away.
+        import traceback
+        traceback.print_exc()
+        meta = {}
+    return enhanced, clean_meta(meta), transcript
+
+
+# Images, iframes and other embeds the model might write (e.g. steered by something said in the meeting) would
+# be loaded by Obsidian from any web address, which can leak the notes in the URL. Notes are text only.
+_MEDIA_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)|<\s*(img|iframe|video|audio|object|embed|script|link|svg)\b[^>]*>(</\s*\1\s*>)?",
+                       re.I)
+
+
+def strip_media(md):
+    return _MEDIA_RE.sub("", md or "")
+
+
+def _text(v):
+    return strip_media(v if isinstance(v, str) else " ".join(map(str, v)) if isinstance(v, list) else "").strip()
+
+
+def _strings(v):
+    if isinstance(v, str):
+        v = [v]
+    return [strip_media(str(x)).strip() for x in v if isinstance(x, (str, int, float)) and str(x).strip()] \
+        if isinstance(v, list) else []
+
+
+def clean_meta(meta):
+    """The metadata as the rest of the app expects it, whatever shape the model returned (a list instead of an
+    object, a string instead of a list…)."""
+    if not isinstance(meta, dict):
+        return {}
+    topics = []
+    for t in meta.get("temas") or []:
+        if isinstance(t, dict) and str(t.get("nombre", "")).strip():
+            topics.append({"nombre": strip_media(str(t["nombre"])).strip(), "contexto": _text(t.get("contexto", ""))})
+        elif isinstance(t, str) and t.strip():
+            topics.append({"nombre": strip_media(t).strip(), "contexto": ""})
+    return {"titulo": _text(meta.get("titulo", "")), "resumen": _text(meta.get("resumen", "")), "temas": topics[:6],
+            "personas": _strings(meta.get("personas")), "decisiones": _strings(meta.get("decisiones")),
+            "terminos": _strings(meta.get("terminos"))}
 
 
 def save_to_obsidian(meeting, enhanced, meta, transcript, io=None):
@@ -254,4 +300,5 @@ def followup_email(meeting):
                                     f"Asistentes: {', '.join(meeting.get('attendees') or []) or 'desconocidos'}\n"
                                     f"Resumen: {meeting.get('summary') or ''}\n\n## Notas\n{strip_sources(meeting.get('enhanced_md'))}"},
     ], model=s["fast_llm_model"], json_mode=True, num_ctx=8192, max_tokens=900)
-    return {"asunto": str(res.get("asunto") or f"Seguimiento: {meeting['title']}"), "cuerpo": str(res.get("cuerpo") or "")}
+    res = res if isinstance(res, dict) else {}
+    return {"asunto": _text(res.get("asunto")) or f"Seguimiento: {meeting['title']}", "cuerpo": _text(res.get("cuerpo"))}

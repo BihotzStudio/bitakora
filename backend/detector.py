@@ -140,7 +140,8 @@ class Detector:
         self.on_title = on_title  # (meeting_id, window title) while recording
         self.on_participants = on_participants  # (meeting_id, [names], own name) from the Teams call
         self.on_speaking = on_speaking  # (meeting_id, ts, [names]) who Teams shows as speaking
-        self._speaking_for = None  # meeting id the active-speaker sampler is running for
+        self._speaking_for = None  # meeting id the active-speaker sampler is running for (or gave up on)
+        self._consent_sent = set()  # meetings whose chat already got the notice (once, even if resumed)
         self.active_app = None
         self.dismissed_until = 0
         self.rec = None  # end-of-meeting signals for the current recording
@@ -200,7 +201,7 @@ class Detector:
         """While this meeting records, samples who Teams shows as speaking (its own thread: a tree walk takes
         a moment and must not delay noticing the hang-up)."""
         auto = teams_call._auto()
-        probe, probe_written, seen_signal, t0 = set(), False, False, time.time()
+        probe, probe_written, seen_signal, gave_up, t0 = set(), False, False, False, time.time()
         try:
             while self.recorder.meeting_id == mid and auto:
                 window = auto.ControlFromHandle(hwnd)
@@ -216,6 +217,7 @@ class Detector:
                 # Each read walks the whole call window: if this Teams never says who is speaking, stop trying.
                 if not seen_signal and time.time() - t0 > SPEAKING_GIVE_UP_S:
                     self._log("Teams no indica quién habla en esta llamada: nombres por voz solo por huella")
+                    gave_up = True
                     break
                 time.sleep(SPEAKING_EVERY_S)
         except Exception:
@@ -223,7 +225,8 @@ class Detector:
         finally:
             if not probe_written and probe:
                 PROBE_PATH.write_text("\n".join(sorted(probe)), "utf-8")
-            if self._speaking_for == mid:
+            # Gave up: stays marked so the next tick doesn't start another sampler for this meeting.
+            if self._speaking_for == mid and not gave_up:
                 self._speaking_for = None
 
     def _post_consent(self, hwnd, text):
@@ -250,8 +253,8 @@ class Detector:
                 self._speaking_for = mid
                 threading.Thread(target=self._sample_speakers, args=(mid, hwnd), daemon=True,
                                  name="teams-speaking").start()
-            if s["consent_message"] and not r.get("consent"):
-                r["consent"] = True
+            if s["consent_message"] and mid not in self._consent_sent:
+                self._consent_sent.add(mid)
                 threading.Thread(target=self._post_consent, args=(hwnd, s["consent_text"]), daemon=True).start()
             if now - r["people_at"] > PEOPLE_EVERY_S:
                 r["people_at"] = now
@@ -272,7 +275,8 @@ class Detector:
 
         if not s["auto_stop"]:
             return
-        silence = now - self.recorder.last_speech if self.recorder.last_speech else 0
+        # Nothing heard at all (muted mic, silent call) counts from the start of the recording.
+        silence = now - (self.recorder.last_speech or self.recorder.started_at or now)
         reason = None
         if r["teams_seen"]:
             # A Teams call ends when you hang up, nothing else: long silences happen, and muting releases the mic.

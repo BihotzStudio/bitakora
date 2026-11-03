@@ -24,13 +24,31 @@ def _yaml_list(items):
     return "[" + ", ".join('"' + str(i).replace('"', "'") + '"' for i in items) + "]"
 
 
+def _read_user_note(path: Path):
+    """Text of a person/topic note, or None if it isn't UTF-8 (a file the user saved in another encoding is left
+    alone instead of breaking every meeting note write)."""
+    try:
+        return path.read_text("utf-8")
+    except UnicodeDecodeError:
+        print(f"obsidian: {path} no está en UTF-8; no se modifica", flush=True)
+        return None
+
+
+def _is_entry(line, link_prefix):
+    """A line the app wrote for a meeting: "- [[Reuniones/<stem>|…]]…". Lines the user wrote that merely
+    mention the meeting are kept."""
+    return line.lstrip().startswith(f"- {link_prefix}")
+
+
 def _append_backlink(path: Path, header: str, link: str, context: str):
     """Adds `- link — context` to a person/topic note, creating it if needed (idempotent per link)."""
     if path.exists():
-        text = path.read_text("utf-8")
+        text = _read_user_note(path)
+        if text is None:
+            return
     else:
         text = f"---\ntype: {header}\n---\n# {path.stem}\n\n## Historial\n"
-    lines = [l for l in text.splitlines() if link not in l]  # replace previous entry for this meeting
+    lines = [l for l in text.splitlines() if not _is_entry(l, link)]  # replace previous entry for this meeting
     text = "\n".join(lines).rstrip() + "\n"
     entry = f"- {link}" + (f" — {context.strip()}" if context and context.strip() else "") + "\n"
     if "## Historial\n" not in text:
@@ -48,8 +66,10 @@ def _remove_backlinks(v: Path, stems):
     needles = [f"[[{MEETINGS}/{s}|" for s in stems]
     for folder in (PEOPLE, TOPICS):
         for p in (v / folder).glob("*.md"):
-            text = p.read_text("utf-8")
-            lines = [l for l in text.splitlines() if not any(n in l for n in needles)]
+            text = _read_user_note(p)
+            if text is None:
+                continue
+            lines = [l for l in text.splitlines() if not any(_is_entry(l, n) for n in needles)]
             if len(lines) != len(text.splitlines()):
                 p.write_text("\n".join(lines).rstrip() + "\n", "utf-8")
 
@@ -147,7 +167,9 @@ def write_meeting(meeting, enhanced_md, meta, transcript_md, io=None):
     while note_path.exists() and not owned(note_path):
         note_path = v / MEETINGS / f"{base} ({n}).md"
         n += 1
-    if old and old != note_path and owned(old):
+    if old and meta.get("user_moved") and owned(old):
+        note_path = old  # moved or renamed in Obsidian: stays where the user put it
+    if old and old != note_path and owned(old) and v in old.parents:
         io.remove(old)
         io.remove(v / TRANSCRIPTS / old.name)
     stem = note_path.stem

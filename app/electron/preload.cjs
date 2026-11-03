@@ -13,6 +13,12 @@ contextBridge.exposeInMainWorld('desktop', {
     ipcRenderer.on('update-ready', listener);
     return () => ipcRenderer.removeListener('update-ready', listener);
   },
+  // The local engine could not start or keeps crashing.
+  onBackendDown: (cb) => {
+    const listener = (_e, msg) => cb(msg);
+    ipcRenderer.on('backend-down', listener);
+    return () => ipcRenderer.removeListener('backend-down', listener);
+  },
   // The floating button asks the app to start taking notes for the current call.
   onTakeNotes: (cb) => {
     const listener = (_e, call) => cb(call);

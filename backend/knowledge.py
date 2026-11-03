@@ -57,6 +57,14 @@ class Knowledge:
         return len(pieces)
 
     def reindex(self, progress=lambda done, total: None):
+        # Vectors from another embeddings model can't be compared with the new ones: start over.
+        marker = config.APP_DIR / "index_model.txt"
+        model = config.get()["embed_model"]
+        if not marker.exists() or marker.read_text("utf-8").strip() != model:
+            if marker.exists():
+                print(f"knowledge: nuevo modelo de búsqueda ({model}), se reindexa todo", flush=True)
+                self.store.clear_chunks()
+            marker.write_text(model, "utf-8")
         known = self.store.chunk_refs()
         files = []
         for root in self.roots():

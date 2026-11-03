@@ -6,7 +6,7 @@ from pathlib import Path
 import config
 import llm
 import obsidian
-from notes import DISCRETION
+from notes import DISCRETION, strip_media
 
 DAILY = "Diario"
 WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
@@ -52,8 +52,9 @@ HISTORY_DAYS = 5
 
 
 def day_bounds(day):
-    start = datetime.combine(day, datetime.min.time()).timestamp()
-    return start, start + 86400
+    """Local midnight to the next midnight (23 or 25 h on daylight-saving days)."""
+    start = datetime.combine(day, datetime.min.time())
+    return start.timestamp(), (start + timedelta(days=1)).timestamp()
 
 
 def meetings_of(store, day):
@@ -89,7 +90,10 @@ def _todos_block(day, dn):
         return "—"
     lines = []
     for t in dn["todos"]:
-        since = t.get("since") or day.isoformat()
+        try:
+            since = Date.fromisoformat(str(t.get("since") or day.isoformat())).isoformat()
+        except ValueError:
+            since = day.isoformat()
         age = (day - Date.fromisoformat(since)).days
         src = f" (de la reunión «{t['meeting_title']}»)" if t.get("meeting_title") else ""
         state = "HECHA HOY" if t.get("done") else (f"pendiente desde el {Date.fromisoformat(since):%d/%m} · {age + 1} días"
@@ -168,6 +172,7 @@ def generate(store, day, io=None):
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": "\n\n".join(parts)},
     ], num_ctx=24576, max_tokens=3000, temperature=0.2)
+    md = strip_media(md)  # text only: an image URL would be loaded by Obsidian
     md = re.sub(r"^\s*#\s+.*\n", "", md, count=1) if md.lstrip().startswith("# ") else md  # title is ours
     md = re.sub(r"(?m)^\s*[-*]\s*$\n?", "", md)  # empty bullets ("Completadas: -")
     md = re.sub(r"(?m)^\*\*Completadas:?\*\*:?\s*\n(?=\s*(\*\*|$|##))", "", md)  # heading left with nothing under it

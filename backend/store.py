@@ -296,10 +296,10 @@ class Store:
         return self._day(row) if row else None
 
     def save_day_notes(self, day, todos=None, notes_md=None):
-        cur = self.get_day_notes(day) or {"todos": [], "notes_md": ""}
-        todos = cur["todos"] if todos is None else todos
-        notes_md = cur["notes_md"] if notes_md is None else notes_md
-        with self.lock:
+        with self.lock:  # read and write together: a TODO added from a meeting can't be lost to the autosave
+            cur = self.get_day_notes(day) or {"todos": [], "notes_md": ""}
+            todos = cur["todos"] if todos is None else todos
+            notes_md = cur["notes_md"] if notes_md is None else notes_md
             self.db.execute(
                 "INSERT INTO day_notes (date, todos, notes_md, updated_ts) VALUES (?,?,?,?) "
                 "ON CONFLICT(date) DO UPDATE SET todos=excluded.todos, notes_md=excluded.notes_md, updated_ts=excluded.updated_ts",
@@ -448,6 +448,12 @@ class Store:
                 "INSERT INTO chunks (ref, title, date, mtime, text, emb) VALUES (?,?,?,?,?,?)",
                 [(ref, title, date, mtime, text, np.asarray(v, dtype=np.float32).tobytes()) for text, v in items],
             )
+            self.db.commit()
+            self._matrix = None
+
+    def clear_chunks(self):
+        with self.lock:
+            self.db.execute("DELETE FROM chunks")
             self.db.commit()
             self._matrix = None
 

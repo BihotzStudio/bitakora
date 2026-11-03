@@ -16,7 +16,10 @@ let quitting = false;
 const legacyProfile = path.join(app.getPath('appData'), 'Notas');
 app.setPath('userData', process.env.BITAKORA_PROFILE
   || (fs.existsSync(legacyProfile) ? legacyProfile : path.join(app.getPath('appData'), 'Bitakora', 'electron')));
-if (!app.requestSingleInstanceLock()) app.quit();
+// A second launch (shortcut clicked again) only brings the running window forward: it must not start
+// another backend, which would fail on the port and replace the API token file.
+const isPrimary = app.requestSingleInstanceLock();
+if (!isPrimary) app.quit();
 app.setAppUserModelId('com.bitakora.app');
 
 const setup = require('./setup.cjs');
@@ -28,33 +31,76 @@ const API_TOKEN = require('crypto').randomBytes(32).toString('base64url');
 const apiFetch = (p, opts = {}) => fetch(`${API}${p}`, { ...opts, headers: { ...(opts.headers || {}), 'X-Bitakora-Token': API_TOKEN } });
 ipcMain.on('api-token', (e) => { e.returnValue = API_TOKEN; });
 
-function startBackend() {
+/**
+ * A backend left running by a previous Bitakora that was killed (crash, Task Manager) still holds the port with
+ * an old token: the new one could not start and the app would wait forever. Only Bitakora's own server.py,
+ * started from this backend folder, is stopped.
+ */
+function stopStaleBackends() {
+  const dir = setup.backendDir().replace(/'/g, "''");
+  const script = "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*server.py*' "
+    + `-and ($_.CommandLine -like '*${dir}*' -or (Split-Path $_.ExecutablePath -Parent) -like '*Bitakora*' -or $_.CommandLine -like '*meeting-notes*') } `
+    + '| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }';
+  try {
+    require('child_process').execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 15000 });
+  } catch { /* nothing to stop, or PowerShell unavailable */ }
+}
+
+let backendLog = null;
+let backendRestarts = [];
+
+function logBackend(line) {
+  if (!backendLog) {
+    // Also keep a log file: the app usually runs from a shortcut, with no console to read errors from.
+    const logPath = path.join(setup.DATA_DIR, 'backend.log');
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    if (fs.existsSync(logPath) && fs.statSync(logPath).size > 5 * 1024 * 1024) fs.renameSync(logPath, `${logPath}.1`);
+    backendLog = fs.createWriteStream(logPath, { flags: 'a' });
+    backendLog.on('error', () => {});
+  }
+  backendLog.write(line);
+}
+
+function backendFailed(message) {
+  logBackend(`${new Date().toISOString().slice(11, 19)} ${message}\n`);
+  win?.webContents.send('backend-down', message);
+}
+
+function startBackend(isRestart = false) {
   const root = setup.backendDir();
   const py = setup.pythonPath();
   if (!fs.existsSync(py)) {
-    console.error(`Backend no instalado: falta ${py}`);
+    backendFailed(`Falta Python en ${py}. Reinstala Bitakora.`);
     return;
   }
+  if (!isRestart) stopStaleBackends();
+  logBackend(`\n=== ${new Date().toISOString()} backend start\n`);
   backend = spawn(py, ['server.py'], {
     cwd: root,
     windowsHide: true,
     env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', BITAKORA_TOKEN: API_TOKEN },
   });
-  // Also keep a log file: the app usually runs from a shortcut, with no console to read errors from.
-  const logPath = path.join(setup.DATA_DIR, 'backend.log');
-  fs.mkdirSync(path.dirname(logPath), { recursive: true });
-  if (fs.existsSync(logPath) && fs.statSync(logPath).size > 5 * 1024 * 1024) fs.renameSync(logPath, `${logPath}.1`);
-  const log = fs.createWriteStream(logPath, { flags: 'a' });
-  log.write(`\n=== ${new Date().toISOString()} backend start\n`);
   const tee = (stream) => (d) => {
     stream.write(`[py] ${d}`);
-    log.write(`${new Date().toISOString().slice(11, 19)} ${d}`);
+    logBackend(`${new Date().toISOString().slice(11, 19)} ${d}`);
   };
   backend.stdout.on('data', tee(process.stdout));
   backend.stderr.on('data', tee(process.stderr));
+  // E.g. an antivirus blocking python.exe: report it instead of crashing the app.
+  backend.on('error', (e) => backendFailed(`No se pudo arrancar el motor local: ${e.message}`));
   backend.on('exit', (code) => {
     backend = null;
-    if (!quitting) console.error(`Backend terminó (código ${code})`);
+    if (quitting) return;
+    // A crash restarts it (at most 3 times in 2 minutes, so a broken install doesn't loop forever).
+    const now = Date.now();
+    backendRestarts = [...backendRestarts.filter((t) => now - t < 120000), now];
+    if (backendRestarts.length <= 3) {
+      logBackend(`backend terminó (código ${code}): reiniciando\n`);
+      setTimeout(() => { if (!quitting) startBackend(true); }, 2000);
+    } else {
+      backendFailed(`El motor local se ha detenido varias veces (código ${code}). Mira backend.log en ${setup.DATA_DIR}.`);
+    }
   });
 }
 
@@ -211,11 +257,13 @@ async function onSuspend() {
   if (!stopOnSleep) return;
   try {
     const h = await (await apiFetch('/health', { signal: AbortSignal.timeout(1500) })).json();
-    if (h.recording) await apiFetch('/record/stop', { method: 'POST', signal: AbortSignal.timeout(1500) });
+    if (h.recording) await apiFetch('/record/stop?source=suspend', { method: 'POST', signal: AbortSignal.timeout(1500) });
   } catch { /* backend not reachable */ }
 }
 
+let widgetActionId = 0;
 ipcMain.handle('widget-action', async (_e, action) => {
+  const id = ++widgetActionId;
   if (action === 'start' && win) {
     // The main window creates the meeting (title from the calendar event or the call window) and starts.
     widgetPending = 'start';
@@ -223,14 +271,15 @@ ipcMain.handle('widget-action', async (_e, action) => {
   } else if (action === 'stop') {
     widgetPending = 'stop';
     try {
-      await apiFetch('/record/stop', { method: 'POST' });
+      await apiFetch('/record/stop?source=widget', { method: 'POST' });
     } catch {
       widgetPending = null;
     }
   }
   sendWidgetState();
   // Give up on a start/stop the backend never confirmed, so the button doesn't stay disabled.
-  setTimeout(() => { if (widgetPending) { widgetPending = null; sendWidgetState(); } }, 30000);
+  // Only for this action: a later click has its own timer.
+  setTimeout(() => { if (widgetPending && widgetActionId === id) { widgetPending = null; sendWidgetState(); } }, 30000);
 });
 
 // Quitting kills the backend: warn if it is recording or still writing notes.
@@ -267,15 +316,21 @@ function createSetupWindow(mode = 'setup') {
     webPreferences: { preload: path.join(__dirname, 'setup-preload.cjs'), contextIsolation: true, sandbox: true },
   });
   setupWin.loadFile(path.join(__dirname, 'setup.html'), { query: { mode, version: app.getVersion() } });
-  setupWin.on('closed', () => { setupWin = null; if (!quitting && !win) app.quit(); });
+  // Closing it mid-install stops the installers it started (pip, Ollama setup) along with the app.
+  setupWin.on('closed', () => { setupWin = null; if (!quitting && !win) { setup.stopChildren(); app.quit(); } });
 }
 
-ipcMain.handle('setup-defaults', () => setup.defaults());
+// Setup handlers only answer the setup window (the main window never needs them).
+const fromSetup = (e) => !!setupWin && e.sender === setupWin.webContents;
+let appStarted = false;
+
+ipcMain.handle('setup-defaults', (e) => (fromSetup(e) ? setup.defaults() : null));
 ipcMain.handle('setup-pick-folder', async (_e, current) => {
   const r = await dialog.showOpenDialog(setupWin, { defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
-ipcMain.handle('setup-start', async (_e, choices) => {
+ipcMain.handle('setup-start', async (e, choices) => {
+  if (!fromSetup(e)) return { ok: false, error: 'No permitido' };
   const send = (ch, data) => setupWin?.webContents.send(ch, data);
   try {
     await setup.runSetup(choices, (label, pct) => send('setup-step', { label, pct }), (n) => send('setup-phase', n));
@@ -288,6 +343,8 @@ ipcMain.handle('setup-start', async (_e, choices) => {
 });
 
 function startApp(show = false) {
+  if (appStarted) return;
+  appStarted = true;
   startBackend();
   createWindow();
   if (show) showWindow();
@@ -306,7 +363,8 @@ function startApp(show = false) {
 }
 
 // After an update that changed the backend's requirements: install them before starting the backend.
-ipcMain.handle('update-run', async () => {
+ipcMain.handle('update-run', async (e) => {
+  if (!fromSetup(e)) return { ok: false, error: 'No permitido' };
   try {
     await setup.updatePackages((label, pct) => setupWin?.webContents.send('setup-step', { label, pct }));
     startApp(!startHidden);
@@ -315,6 +373,14 @@ ipcMain.handle('update-run', async () => {
   } catch (e) {
     return { ok: false, error: e.message, log: path.join(setup.DATA_DIR, 'setup.log') };
   }
+});
+// Offline after an update (e.g. at login before Wi-Fi): open with the packages already installed and
+// try again on the next start.
+ipcMain.handle('update-skip', (e) => {
+  if (!fromSetup(e)) return { ok: false };
+  startApp(!startHidden);
+  setupWin?.destroy();
+  return { ok: true };
 });
 
 // ---------- automatic updates (GitHub Releases, installer builds only) ----------
@@ -333,6 +399,8 @@ function autoUpdater() {
   _updater = require('electron-updater').autoUpdater;
   _updater.autoDownload = true;
   _updater.autoInstallOnAppQuit = true; // downloaded in the background, installed the next time the app closes
+  // A failed check or download (offline) is retried at the next check; never an error dialog.
+  _updater.on('error', (e) => console.error('update error:', e?.message || e));
   _updater.on('update-downloaded', (info) => {
     updateReady = info.version;
     win?.webContents.send('update-ready', info.version);
@@ -353,6 +421,7 @@ ipcMain.handle('update-install', async () => {
 });
 
 app.whenReady().then(() => {
+  if (!isPrimary) return;
   if (setup.needsSetup()) createSetupWindow();
   else if (setup.packagesOutdated()) {
     createSetupWindow('update');

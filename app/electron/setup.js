@@ -44,7 +44,15 @@ function fill(id, items, value, extra) {
   sel.addEventListener('change', updateTotal);
 }
 
+// Until the computer has been checked (GPU, Ollama, models) the button waits: an early click would send
+// empty model choices.
+if (new URLSearchParams(location.search).get('mode') !== 'update') {
+  $('go').disabled = true;
+  $('go').textContent = 'Comprobando tu equipo…';
+}
+
 window.setup.defaults().then((d) => {
+  if (!d) return;
   $('name').value = d.name || '';
   $('vault').value = d.vault_path || '';
   $('startup').checked = d.startup !== false;
@@ -62,6 +70,7 @@ window.setup.defaults().then((d) => {
   fill('whisper_model', catalog.whisper, d.models.whisper_model);
   fill('final_model', catalog.whisper, d.models.final_model, 'No hacer una segunda transcripción');
   updateTotal();
+  if (!running) { $('go').disabled = false; $('go').textContent = 'Instalar y empezar'; }
 });
 
 $('pick').addEventListener('click', async () => {
@@ -102,8 +111,11 @@ if (params.get('mode') === 'update') {
     $('error').textContent = `${res.error}\n\nRegistro completo: ${res.log}`;
     $('go').hidden = false;
     $('go').textContent = 'Reintentar';
+    $('skip').hidden = false;
   };
   $('go').onclick = runUpdate;
+  // Without internet (e.g. at login before the Wi-Fi connects) the app still opens with what is installed.
+  $('skip').onclick = () => window.setup.skipUpdate();
   runUpdate();
 }
 

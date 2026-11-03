@@ -119,7 +119,7 @@ function subtitle(m, recordingId, enhancing) {
 
 export default function HomeView({
   online, meetings, events, calendarConnected, recordingId, enhancing, searchSignal,
-  onOpen, onOpenEvent, onAsk, onSettings, onShowAll, showBriefs = true,
+  onOpen, onOpenEvent, onAsk, onSettings, onShowAll, showBriefs = true, backendError = null,
 }) {
   const [query, setQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
@@ -143,7 +143,9 @@ export default function HomeView({
   const ask = (q) => { const text = (q ?? question).trim(); if (text) { onAsk(text); setQuestion(''); } };
 
   if (!online) {
-    return <div className="empty"><div className="spinner" /><p>Arrancando el motor local…</p></div>;
+    return backendError
+      ? <div className="empty"><p className="error-line">⚠ {backendError}</p></div>
+      : <div className="empty"><div className="spinner" /><p>Arrancando el motor local…</p></div>;
   }
 
   return (

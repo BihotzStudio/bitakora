@@ -78,13 +78,23 @@ DEFAULTS = {
 _lock = threading.Lock()
 
 
+BACKUP_PATH = APP_DIR / "settings.json.bak"
+
+
 def _load():
+    """Settings from disk. A damaged file falls back to the last good copy, not to the defaults: losing the vault
+    path would start writing notes into another folder."""
     data = {}
-    if SETTINGS_PATH.exists():
+    for path in (SETTINGS_PATH, BACKUP_PATH):
+        if not path.exists():
+            continue
         try:
-            data = json.loads(SETTINGS_PATH.read_text("utf-8"))
+            data = json.loads(path.read_text("utf-8"))
+            if isinstance(data, dict):
+                break
         except Exception:
-            data = {}
+            print(f"config: {path.name} está dañado", flush=True)
+        data = {}
     return {**DEFAULTS, **{k: v for k, v in data.items() if k in DEFAULTS}}
 
 
@@ -101,5 +111,10 @@ def update(patch: dict):
         for k, v in patch.items():
             if k in DEFAULTS:
                 _settings[k] = v
-        SETTINGS_PATH.write_text(json.dumps(_settings, indent=2, ensure_ascii=False), "utf-8")
+        # Written to a temporary file and swapped in: a crash mid-write can't leave a half-written file.
+        tmp = SETTINGS_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(_settings, indent=2, ensure_ascii=False), "utf-8")
+        if SETTINGS_PATH.exists():
+            SETTINGS_PATH.replace(BACKUP_PATH)
+        tmp.replace(SETTINGS_PATH)
         return dict(_settings)

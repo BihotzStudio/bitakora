@@ -66,6 +66,7 @@ export default function Settings({ onClose, onSaved }) {
   const [correctionsText, setCorrectionsText] = useState('');
   const [templates, setTemplates] = useState(null);
   const [calBusy, setCalBusy] = useState(false);
+  const [section, setSection] = useState(null); // null = the main menu
 
   useEffect(() => {
     api.get('/settings').then((x) => {
@@ -114,193 +115,246 @@ export default function Settings({ onClose, onSaved }) {
   };
 
 
+  const recallLabel = s.recall_enabled ? 'Avisos de temas ya tratados activados' : 'Sin avisos de temas ya tratados';
+  // The main screen: one entry per section with what is set now, so most things are seen without opening them.
+  const SECTIONS = [
+    { id: 'general', icon: '⚙', title: 'General', summary: `${s.user_name || 'Sin nombre'} · ${s.auto_enhance ? 'notas al terminar' : 'notas a mano'}` },
+    { id: 'calendar', icon: '📅', title: 'Calendario', summary: cal?.account ? `Outlook: ${cal.account}${s.ics_url ? ' · ICS' : ''}` : s.ics_url ? 'Calendario ICS' : 'Sin conectar' },
+    { id: 'calls', icon: '📞', title: 'Llamadas y Teams', summary: `${s.auto_detect ? 'Detección automática' : 'Sin detección'} · ${s.auto_stop ? 'para al colgar' : 'parada manual'}` },
+    { id: 'audio', icon: '🎙', title: 'Audio y transcripción', summary: `${s.mic_device || 'Micrófono predeterminado'} · Whisper ${s.whisper_model}` },
+    { id: 'notes', icon: '📝', title: 'Notas', summary: `Plantilla: ${[...(templates || []), ...(s.custom_templates || [])].find((t) => t.id === s.default_template)?.name || s.default_template}` },
+    { id: 'models', icon: '✦', title: 'Modelos de IA', summary: `${s.llm_model} · ${s.fast_llm_model}` },
+    { id: 'knowledge', icon: '📚', title: 'Obsidian y conocimiento', summary: `${(s.vault_path || '').split(/[\\/]/).filter(Boolean).pop() || 'Sin vault'} · ${recallLabel}` },
+    { id: 'chat', icon: '💬', title: 'Chat', summary: (s.recipes || []).length === 1 ? '1 receta' : `${(s.recipes || []).length} recetas` },
+  ];
+  const current = SECTIONS.find((x) => x.id === section);
+
   return (
     <div className="modal-back" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal settings" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h2>Ajustes</h2>
+          {current ? (
+            <button className="settings-back" onClick={() => setSection(null)} title="Volver a Ajustes">‹ <h2>{current.title}</h2></button>
+          ) : <h2>Ajustes</h2>}
           <button className="icon" onClick={onClose}>✕</button>
         </div>
         <div className="modal-body">
-          <h3>Calendario</h3>
-          <span className="field-label">Outlook / Microsoft 365</span>
-          <div className="row">
-            {cal?.account ? (
-              <>
-                <span className="muted">Conectado como {cal.account}</span>
-                <button className="btn" onClick={() => api.post('/calendar/logout').then(setCal)}>Desconectar</button>
-              </>
-            ) : (
-              <>
-                <button className="btn primary" disabled={!(cal?.can_sign_in || s.ms_client_id)}
-                  onClick={async () => { await api.put('/settings', { ms_client_id: s.ms_client_id, ms_tenant: s.ms_tenant }); setCalBusy(true); api.post('/calendar/login'); }}>
-                  {calBusy ? 'Inicia sesión en el navegador…' : 'Conectar Outlook'}
+          {!current && (
+            <nav className="settings-menu">
+              {SECTIONS.map((x) => (
+                <button key={x.id} className="settings-item" onClick={() => setSection(x.id)}>
+                  <span className="settings-icon">{x.icon}</span>
+                  <span className="settings-text"><b>{x.title}</b><small>{x.summary}</small></span>
+                  <span className="settings-chev">›</span>
                 </button>
-                {cal?.provider === 'ics' && <span className="muted">Usando la URL ICS</span>}
-              </>
-            )}
-          </div>
-          <p className="field-hint">
-            {cal?.can_sign_in || s.ms_client_id
-              ? 'Se abre el navegador para iniciar sesión con tu cuenta de Microsoft (trabajo, escuela o personal). Bitakora solo pide leer tu calendario, y los datos no salen de tu ordenador. Si tu empresa no lo permite, un administrador debe aprobarlo una vez, o usa la dirección ICS de abajo.'
-              : 'Esta versión no trae la conexión con Microsoft: usa la dirección ICS de abajo.'}
-          </p>
-          <Field label="Google Calendar (o cualquier calendario ICS)"
-            hint="Google Calendar → Configuración → tu calendario → Integrar el calendario → «Dirección secreta en formato iCal». Cópiala aquí: no hay que iniciar sesión y los enlaces de Meet se leen igual. En Outlook web: Configuración → Calendario → Calendarios compartidos → Publicar un calendario → enlace ICS. Trátala como una contraseña: quien la tenga ve tu calendario.">
-            <input value={s.ics_url} onChange={set('ics_url')} placeholder="https://calendar.google.com/calendar/ical/…/private-…/basic.ics" />
-          </Field>
-          <details className="advanced" open={!cal?.can_sign_in && !s.ms_client_id}>
-            <summary>Opciones avanzadas</summary>
-            <Field label="Client ID propio (Microsoft Entra)" hint="Solo si tu organización prefiere su propio registro de app: cliente público, redirect http://localhost, permiso delegado Calendars.Read.">
-              <input value={s.ms_client_id} onChange={set('ms_client_id')} placeholder="Vacío = la app de Bitakora" />
-            </Field>
-            {s.ms_client_id && (
-              <Field label="Tenant">
-                <input value={s.ms_tenant} onChange={set('ms_tenant')} />
-              </Field>
-            )}
-          </details>
-
-          <h3>Obsidian</h3>
-          <Field label="Vault donde escribir" hint="Se crea si no existe. En Obsidian: «Abrir carpeta como vault».">
-            <input value={s.vault_path} onChange={set('vault_path')} />
-          </Field>
-          <Field label="Otras carpetas a consultar (una por línea)" hint="Se indexan en solo lectura para avisarte de temas ya tratados.">
-            <textarea rows={3} value={Array.isArray(s.extra_index_paths) ? s.extra_index_paths.join('\n') : s.extra_index_paths}
-              onChange={set('extra_index_paths')} />
-          </Field>
-          <div className="row">
-            <button className="btn" onClick={() => { setReindex({ done: 0, total: 0 }); api.post('/knowledge/reindex'); }}>Reindexar conocimiento</button>
-            {reindex && <span className="muted">{reindex.state === 'done' ? `${reindex.files} notas indexadas` : reindex.state === 'error' ? reindex.message : `Indexando ${reindex.done}/${reindex.total || '…'}`}</span>}
-          </div>
-          <Field label="Tu nombre (como aparece en la transcripción)">
-            <input value={s.user_name} onChange={set('user_name')} />
-          </Field>
-
-          <h3>Audio y transcripción</h3>
-          <Field label="Micrófono">
-            <select value={deviceName(devices.mics, s.mic_device)} onChange={setDevice('mic_device')}>
-              <option value="">Predeterminado del sistema</option>
-              {devices.mics.map((d) => <option key={d.index} value={d.name}>{d.name}</option>)}
-            </select>
-          </Field>
-          <Field label="Audio del sistema (lo que dicen los demás)">
-            <select value={deviceName(devices.loopbacks, s.loopback_device)} onChange={setDevice('loopback_device')}>
-              <option value="">Predeterminado del sistema</option>
-              {devices.loopbacks.map((d) => <option key={d.index} value={d.name}>{d.name}</option>)}
-            </select>
-          </Field>
-          <Field label="Glosario: términos y nombres (uno por línea)"
-            hint="Pistas para Whisper: tecnologías, productos, proyectos, nombres de compañeros. Pon solo términos reales: un término mal escrito hace que el error se repita.">
-            <textarea rows={5} value={Array.isArray(s.glossary) ? s.glossary.join('\n') : s.glossary} onChange={set('glossary')} />
-          </Field>
-          <Field label="Correcciones aprendidas (mal oído → correcto)"
-            hint="Se aprenden al corregir una frase de la transcripción (doble clic) y se aplican solas a las próximas reuniones. Puedes editarlas o borrarlas.">
-            <textarea rows={4} value={correctionsText} onChange={(e) => setCorrectionsText(e.target.value)}
-              placeholder="merceamos → mergeamos" />
-          </Field>
-          {accuracy?.samples > 0 && (
-            <p className="field-hint">
-              Medido en {accuracy.samples} frases que has corregido ({accuracy.words} palabras):
-              {' '}{Math.round((1 - accuracy.wer) * 1000) / 10}% de palabras acertadas antes de tu corrección.
-            </p>
-          )}
-          <div className="grid2">
-            <Field label="Idioma principal"><select value={s.language} onChange={set('language')}>
-              <option value="es">Español</option><option value="en">Inglés</option><option value="ca">Catalán</option>
-              <option value="eu">Euskera</option><option value="auto">Automático</option>
-            </select></Field>
-            <Field label="Transcripción en directo">
-              <ModelSelect value={s.whisper_model} onChange={set('whisper_model')} items={catalog?.catalog.whisper} kind="whisper" status={catalog} />
-            </Field>
-          </div>
-          <label className="check"><input type="checkbox" checked={s.final_pass} onChange={set('final_pass')} /> Al terminar, volver a transcribir todo el audio con más precisión</label>
-          <div className="grid2">
-            {s.final_pass && (
-              <Field label="Transcripción final">
-                <ModelSelect value={s.final_model} onChange={set('final_model')} items={catalog?.catalog.whisper} kind="whisper" status={catalog} />
-              </Field>
-            )}
-            <Field label="Guardar el audio (días)" hint="0 = no borrarlo nunca">
-              <input type="number" min="0" value={s.keep_audio_days} onChange={set('keep_audio_days')} />
-            </Field>
-          </div>
-
-          <h3>Modelos de IA (Ollama)</h3>
-          <div className="grid2">
-            <Field label="Notas y chat">
-              <ModelSelect value={s.llm_model} onChange={set('llm_model')} items={catalog?.catalog.llm} kind="ollama" status={catalog} />
-            </Field>
-            <Field label="Avisos y resúmenes">
-              <ModelSelect value={s.fast_llm_model} onChange={set('fast_llm_model')} items={catalog?.catalog.fast_llm} kind="ollama" status={catalog} />
-            </Field>
-            <Field label="Búsqueda (embeddings)"><input value={s.embed_model} onChange={set('embed_model')} /></Field>
-            <Field label="Contexto (tokens)"><input type="number" value={s.llm_ctx} onChange={set('llm_ctx')} /></Field>
-          </div>
-          <p className="field-hint">
-            Al guardar, el modelo elegido se descarga solo si no lo tienes (verás el progreso abajo a la derecha); mientras tanto,
-            lo que lo necesite espera. {catalog?.recommended?.vram_gb > 0 ? `Tu tarjeta NVIDIA tiene ${catalog.recommended.vram_gb} GB.` : 'Sin tarjeta NVIDIA: mejor los modelos ligeros.'}
-          </p>
-          {models === null && <p className="error-line">No se puede conectar con Ollama. ¿Está abierto?</p>}
-
-          <h3>Notas</h3>
-          <Field label="Sobre ti" hint="Tu puesto, tus proyectos y qué te interesa de las reuniones. Orienta las notas, los resúmenes previos, los correos y el chat.">
-            <textarea rows={3} value={s.profile} onChange={set('profile')}
-              placeholder="Tech lead de frontend. Llevo los proyectos de… Me interesa sobre todo…" />
-          </Field>
-          <Field label="Plantilla por defecto" hint="Cada reunión puede usar otra desde su página.">
-            <select value={s.default_template} onChange={set('default_template')}>
-              {[...(templates || []), ...(s.custom_templates || []).filter((t) => t.name && t.prompt)]
-                .map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-          </Field>
-          <ListEditor
-            label="Mis plantillas"
-            hint="Cómo organizar las notas: secciones y qué poner en cada una. Las reglas generales (términos, nombres, próximos pasos, discreción) se aplican siempre."
-            items={s.custom_templates || []}
-            fields={[{ key: 'name', placeholder: 'Nombre (p. ej. Retro)' }, { key: 'prompt', placeholder: '- Secciones `###`: «Qué fue bien», «Qué mejorar», «Acciones».', area: true }]}
-            onChange={(v) => setS({ ...s, custom_templates: v.map((t) => ({ ...t, id: t.id || `custom_${slug(t.name)}_${Math.random().toString(36).slice(2, 6)}` })) })}
-            addLabel="+ Añadir plantilla"
-          />
-          <label className="check"><input type="checkbox" checked={s.note_sources} onChange={set('note_sources')} /> Enlazar cada punto de las notas al momento de la transcripción del que sale</label>
-          <label className="check"><input type="checkbox" checked={s.followup_email} onChange={set('followup_email')} /> Redactar un correo de seguimiento al terminar</label>
-          <label className="check"><input type="checkbox" checked={s.briefs} onChange={set('briefs')} /> Resumen antes de cada reunión con lo que se habló la última vez</label>
-
-          <h3>Chat</h3>
-          <ListEditor
-            label="Recetas"
-            hint="Preguntas guardadas. Escribe «/» en el chat para usarlas."
-            items={s.recipes || []}
-            fields={[{ key: 'name', placeholder: 'Nombre' }, { key: 'prompt', placeholder: 'Pregunta o instrucción', area: true }]}
-            onChange={(v) => setS({ ...s, recipes: v })}
-            addLabel="+ Añadir receta"
-          />
-
-          <h3>Teams</h3>
-          <label className="check"><input type="checkbox" checked={s.live_speaker_names} onChange={set('live_speaker_names')} /> Poner nombre a las voces con quien Teams muestra hablando</label>
-          <label className="check"><input type="checkbox" checked={s.consent_message} onChange={set('consent_message')} /> Avisar en el chat de la reunión de que estoy transcribiendo</label>
-          {s.consent_message && (
-            <Field label="Mensaje de aviso">
-              <textarea rows={2} value={s.consent_text} onChange={set('consent_text')} />
-            </Field>
+              ))}
+            </nav>
           )}
 
-          <h3>Comportamiento</h3>
-          <label className="check"><input type="checkbox" checked={s.auto_detect} onChange={set('auto_detect')} /> Detectar reuniones automáticamente (Teams, Meet…)</label>
-          <label className="check"><input type="checkbox" checked={s.floating_button !== false} onChange={set('floating_button')} /> Botón flotante para empezar o parar durante una llamada</label>
-          <label className="check"><input type="checkbox" checked={s.auto_stop} onChange={set('auto_stop')} /> Terminar al colgar (en Teams) o cuando nadie hable (otras reuniones)</label>
-          <Field label="Minutos de silencio para dar por terminada una reunión que no es de Teams">
-            <input type="number" min="1" value={Math.round((s.auto_stop_silence_s || 180) / 60)}
-              onChange={(e) => setS({ ...s, auto_stop_silence_s: Math.max(1, Number(e.target.value)) * 60 })} />
-          </Field>
-          <label className="check"><input type="checkbox" checked={s.stop_on_sleep} onChange={set('stop_on_sleep')} /> Dejar de transcribir si el ordenador se suspende</label>
-          <label className="check"><input type="checkbox" checked={s.auto_update !== false} onChange={set('auto_update')} /> Descargar las nuevas versiones automáticamente (se instalan al cerrar la app)</label>
-          <label className="check"><input type="checkbox" checked={s.auto_enhance} onChange={set('auto_enhance')} /> Escribir las notas al terminar</label>
-          <label className="check"><input type="checkbox" checked={s.recall_enabled} onChange={set('recall_enabled')} /> Avisarme si se habla de algo ya tratado</label>
-          <div className="grid2">
-            <Field label="Cada cuántos segundos comprobar"><input type="number" value={s.recall_interval_s} onChange={set('recall_interval_s')} /></Field>
-            <Field label="Umbral de similitud (0-1)"><input type="number" step="0.02" value={s.recall_threshold} onChange={set('recall_threshold')} /></Field>
-          </div>
+          {section === 'general' && (
+            <>
+              <Field label="Tu nombre (como aparece en la transcripción)">
+                <input value={s.user_name} onChange={set('user_name')} />
+              </Field>
+              <label className="check"><input type="checkbox" checked={s.auto_enhance} onChange={set('auto_enhance')} /> Escribir las notas al terminar</label>
+              <label className="check"><input type="checkbox" checked={s.auto_update !== false} onChange={set('auto_update')} /> Descargar las nuevas versiones automáticamente (se instalan al cerrar la app)</label>
+            </>
+          )}
+
+          {section === 'calendar' && (
+            <>
+              <span className="field-label">Outlook / Microsoft 365</span>
+              <div className="row">
+                {cal?.account ? (
+                  <>
+                    <span className="muted">Conectado como {cal.account}</span>
+                    <button className="btn" onClick={() => api.post('/calendar/logout').then(setCal)}>Desconectar</button>
+                  </>
+                ) : (
+                  <>
+                    <button className="btn primary" disabled={!(cal?.can_sign_in || s.ms_client_id)}
+                      onClick={async () => { await api.put('/settings', { ms_client_id: s.ms_client_id, ms_tenant: s.ms_tenant }); setCalBusy(true); api.post('/calendar/login'); }}>
+                      {calBusy ? 'Inicia sesión en el navegador…' : 'Conectar Outlook'}
+                    </button>
+                    {cal?.provider === 'ics' && <span className="muted">Usando la URL ICS</span>}
+                  </>
+                )}
+              </div>
+              <p className="field-hint">
+                {cal?.can_sign_in || s.ms_client_id
+                  ? 'Se abre el navegador para iniciar sesión con tu cuenta de Microsoft (trabajo, escuela o personal). Bitakora solo pide leer tu calendario, y los datos no salen de tu ordenador. Si tu empresa no lo permite, un administrador debe aprobarlo una vez, o usa la dirección ICS de abajo.'
+                  : 'Esta versión no trae la conexión con Microsoft: usa la dirección ICS de abajo.'}
+              </p>
+              <Field label="Google Calendar (o cualquier calendario ICS)"
+                hint="Google Calendar → Configuración → tu calendario → Integrar el calendario → «Dirección secreta en formato iCal». Cópiala aquí: no hay que iniciar sesión y los enlaces de Meet se leen igual. En Outlook web: Configuración → Calendario → Calendarios compartidos → Publicar un calendario → enlace ICS. Trátala como una contraseña: quien la tenga ve tu calendario.">
+                <input value={s.ics_url} onChange={set('ics_url')} placeholder="https://calendar.google.com/calendar/ical/…/private-…/basic.ics" />
+              </Field>
+              <details className="advanced" open={!cal?.can_sign_in && !s.ms_client_id}>
+                <summary>Opciones avanzadas</summary>
+                <Field label="Client ID propio (Microsoft Entra)" hint="Solo si tu organización prefiere su propio registro de app: cliente público, redirect http://localhost, permiso delegado Calendars.Read.">
+                  <input value={s.ms_client_id} onChange={set('ms_client_id')} placeholder="Vacío = la app de Bitakora" />
+                </Field>
+                {s.ms_client_id && (
+                  <Field label="Tenant">
+                    <input value={s.ms_tenant} onChange={set('ms_tenant')} />
+                  </Field>
+                )}
+              </details>
+            </>
+          )}
+
+          {section === 'calls' && (
+            <>
+              <label className="check"><input type="checkbox" checked={s.auto_detect} onChange={set('auto_detect')} /> Detectar reuniones automáticamente (Teams, Meet…)</label>
+              <label className="check"><input type="checkbox" checked={s.floating_button !== false} onChange={set('floating_button')} /> Botón flotante para empezar o parar durante una llamada</label>
+              <label className="check"><input type="checkbox" checked={s.auto_stop} onChange={set('auto_stop')} /> Terminar al colgar (en Teams) o cuando nadie hable (otras reuniones)</label>
+              <Field label="Minutos de silencio para dar por terminada una reunión que no es de Teams">
+                <input type="number" min="1" value={Math.round((s.auto_stop_silence_s || 180) / 60)}
+                  onChange={(e) => setS({ ...s, auto_stop_silence_s: Math.max(1, Number(e.target.value)) * 60 })} />
+              </Field>
+              <label className="check"><input type="checkbox" checked={s.stop_on_sleep} onChange={set('stop_on_sleep')} /> Dejar de transcribir si el ordenador se suspende</label>
+              <h3>Teams</h3>
+              <label className="check"><input type="checkbox" checked={s.live_speaker_names} onChange={set('live_speaker_names')} /> Poner nombre a las voces con quien Teams muestra hablando</label>
+              <label className="check"><input type="checkbox" checked={s.consent_message} onChange={set('consent_message')} /> Avisar en el chat de la reunión de que estoy transcribiendo</label>
+              {s.consent_message && (
+                <Field label="Mensaje de aviso">
+                  <textarea rows={2} value={s.consent_text} onChange={set('consent_text')} />
+                </Field>
+              )}
+            </>
+          )}
+
+          {section === 'audio' && (
+            <>
+              <Field label="Micrófono">
+                <select value={deviceName(devices.mics, s.mic_device)} onChange={setDevice('mic_device')}>
+                  <option value="">Predeterminado del sistema</option>
+                  {devices.mics.map((d) => <option key={d.index} value={d.name}>{d.name}</option>)}
+                </select>
+              </Field>
+              <Field label="Audio del sistema (lo que dicen los demás)">
+                <select value={deviceName(devices.loopbacks, s.loopback_device)} onChange={setDevice('loopback_device')}>
+                  <option value="">Predeterminado del sistema</option>
+                  {devices.loopbacks.map((d) => <option key={d.index} value={d.name}>{d.name}</option>)}
+                </select>
+              </Field>
+              <div className="grid2">
+                <Field label="Idioma principal"><select value={s.language} onChange={set('language')}>
+                  <option value="es">Español</option><option value="en">Inglés</option><option value="ca">Catalán</option>
+                  <option value="eu">Euskera</option><option value="auto">Automático</option>
+                </select></Field>
+                <Field label="Transcripción en directo">
+                  <ModelSelect value={s.whisper_model} onChange={set('whisper_model')} items={catalog?.catalog.whisper} kind="whisper" status={catalog} />
+                </Field>
+              </div>
+              <label className="check"><input type="checkbox" checked={s.final_pass} onChange={set('final_pass')} /> Al terminar, volver a transcribir todo el audio con más precisión</label>
+              <div className="grid2">
+                {s.final_pass && (
+                  <Field label="Transcripción final">
+                    <ModelSelect value={s.final_model} onChange={set('final_model')} items={catalog?.catalog.whisper} kind="whisper" status={catalog} />
+                  </Field>
+                )}
+                <Field label="Guardar el audio (días)" hint="0 = no borrarlo nunca">
+                  <input type="number" min="0" value={s.keep_audio_days} onChange={set('keep_audio_days')} />
+                </Field>
+              </div>
+              <h3>Vocabulario</h3>
+              <Field label="Glosario: términos y nombres (uno por línea)"
+                hint="Pistas para Whisper: tecnologías, productos, proyectos, nombres de compañeros. Pon solo términos reales: un término mal escrito hace que el error se repita.">
+                <textarea rows={5} value={Array.isArray(s.glossary) ? s.glossary.join('\n') : s.glossary} onChange={set('glossary')} />
+              </Field>
+              <Field label="Correcciones aprendidas (mal oído → correcto)"
+                hint="Se aprenden al corregir una frase de la transcripción (doble clic) y se aplican solas a las próximas reuniones. Puedes editarlas o borrarlas.">
+                <textarea rows={4} value={correctionsText} onChange={(e) => setCorrectionsText(e.target.value)}
+                  placeholder="merceamos → mergeamos" />
+              </Field>
+              {accuracy?.samples > 0 && (
+                <p className="field-hint">
+                  Medido en {accuracy.samples} frases que has corregido ({accuracy.words} palabras):
+                  {' '}{Math.round((1 - accuracy.wer) * 1000) / 10}% de palabras acertadas antes de tu corrección.
+                </p>
+              )}
+            </>
+          )}
+
+          {section === 'notes' && (
+            <>
+              <Field label="Sobre ti" hint="Tu puesto, tus proyectos y qué te interesa de las reuniones. Orienta las notas, los resúmenes previos, los correos y el chat.">
+                <textarea rows={3} value={s.profile} onChange={set('profile')}
+                  placeholder="Tech lead de frontend. Llevo los proyectos de… Me interesa sobre todo…" />
+              </Field>
+              <Field label="Plantilla por defecto" hint="Cada reunión puede usar otra desde su página.">
+                <select value={s.default_template} onChange={set('default_template')}>
+                  {[...(templates || []), ...(s.custom_templates || []).filter((t) => t.name && t.prompt)]
+                    .map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+              </Field>
+              <ListEditor
+                label="Mis plantillas"
+                hint="Cómo organizar las notas: secciones y qué poner en cada una. Las reglas generales (términos, nombres, próximos pasos, discreción) se aplican siempre."
+                items={s.custom_templates || []}
+                fields={[{ key: 'name', placeholder: 'Nombre (p. ej. Retro)' }, { key: 'prompt', placeholder: '- Secciones `###`: «Qué fue bien», «Qué mejorar», «Acciones».', area: true }]}
+                onChange={(v) => setS({ ...s, custom_templates: v.map((t) => ({ ...t, id: t.id || `custom_${slug(t.name)}_${Math.random().toString(36).slice(2, 6)}` })) })}
+                addLabel="+ Añadir plantilla"
+              />
+              <label className="check"><input type="checkbox" checked={s.note_sources} onChange={set('note_sources')} /> Enlazar cada punto de las notas al momento de la transcripción del que sale</label>
+              <label className="check"><input type="checkbox" checked={s.followup_email} onChange={set('followup_email')} /> Redactar un correo de seguimiento al terminar</label>
+              <label className="check"><input type="checkbox" checked={s.briefs} onChange={set('briefs')} /> Resumen antes de cada reunión con lo que se habló la última vez</label>
+            </>
+          )}
+
+          {section === 'models' && (
+            <>
+              <Field label="Notas y chat">
+                <ModelSelect value={s.llm_model} onChange={set('llm_model')} items={catalog?.catalog.llm} kind="ollama" status={catalog} />
+              </Field>
+              <Field label="Avisos y resúmenes">
+                <ModelSelect value={s.fast_llm_model} onChange={set('fast_llm_model')} items={catalog?.catalog.fast_llm} kind="ollama" status={catalog} />
+              </Field>
+              <div className="grid2">
+                <Field label="Búsqueda (embeddings)"><input value={s.embed_model} onChange={set('embed_model')} /></Field>
+                <Field label="Contexto (tokens)"><input type="number" value={s.llm_ctx} onChange={set('llm_ctx')} /></Field>
+              </div>
+              <p className="field-hint">
+                Al guardar, el modelo elegido se descarga solo si no lo tienes (verás el progreso abajo a la derecha); mientras tanto,
+                lo que lo necesite espera. {catalog?.recommended?.vram_gb > 0 ? `Tu tarjeta NVIDIA tiene ${catalog.recommended.vram_gb} GB.` : 'Sin tarjeta NVIDIA: mejor los modelos ligeros.'}
+              </p>
+              {models === null && <p className="error-line">No se puede conectar con Ollama. ¿Está abierto?</p>}
+            </>
+          )}
+
+          {section === 'knowledge' && (
+            <>
+              <Field label="Vault donde escribir" hint="Se crea si no existe. En Obsidian: «Abrir carpeta como vault».">
+                <input value={s.vault_path} onChange={set('vault_path')} />
+              </Field>
+              <Field label="Otras carpetas a consultar (una por línea)" hint="Se indexan en solo lectura para avisarte de temas ya tratados.">
+                <textarea rows={3} value={Array.isArray(s.extra_index_paths) ? s.extra_index_paths.join('\n') : s.extra_index_paths}
+                  onChange={set('extra_index_paths')} />
+              </Field>
+              <div className="row">
+                <button className="btn" onClick={() => { setReindex({ done: 0, total: 0 }); api.post('/knowledge/reindex'); }}>Reindexar conocimiento</button>
+                {reindex && <span className="muted">{reindex.state === 'done' ? `${reindex.files} notas indexadas` : reindex.state === 'error' ? reindex.message : `Indexando ${reindex.done}/${reindex.total || '…'}`}</span>}
+              </div>
+              <h3>Avisos en directo</h3>
+              <label className="check"><input type="checkbox" checked={s.recall_enabled} onChange={set('recall_enabled')} /> Avisarme si se habla de algo ya tratado</label>
+              <div className="grid2">
+                <Field label="Cada cuántos segundos comprobar"><input type="number" value={s.recall_interval_s} onChange={set('recall_interval_s')} /></Field>
+                <Field label="Umbral de similitud (0-1)"><input type="number" step="0.02" value={s.recall_threshold} onChange={set('recall_threshold')} /></Field>
+              </div>
+            </>
+          )}
+
+          {section === 'chat' && (
+            <ListEditor
+              label="Recetas"
+              hint="Preguntas guardadas. Escribe «/» en el chat para usarlas."
+              items={s.recipes || []}
+              fields={[{ key: 'name', placeholder: 'Nombre' }, { key: 'prompt', placeholder: 'Pregunta o instrucción', area: true }]}
+              onChange={(v) => setS({ ...s, recipes: v })}
+              addLabel="+ Añadir receta"
+            />
+          )}
         </div>
         <div className="modal-foot">
           <button className="btn" onClick={onClose}>Cancelar</button>

@@ -61,11 +61,23 @@ def cos(a, b):
 
 
 def diarize(samples, sr=16000):
-    """Runs _diarize in a separate process: sherpa-onnx holds the GIL while it computes, which froze the
-    whole backend (API, WebSocket, UI) for minutes on long meetings."""
-    from concurrent.futures import ProcessPoolExecutor
-    with ProcessPoolExecutor(max_workers=1) as pool:
-        return pool.submit(_diarize, samples, sr).result()
+    """Runs _diarize in a separate process (diarize_worker.py): sherpa-onnx holds the GIL while it computes, which
+    froze the whole backend (API, WebSocket, UI) for minutes on long meetings."""
+    import pickle
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory(dir=config.APP_DIR) as tmp:
+        src, out = Path(tmp) / "samples.npy", Path(tmp) / "result.pickle"
+        np.save(src, np.asarray(samples, dtype=np.float32))
+        r = subprocess.run([sys.executable, str(Path(__file__).with_name("diarize_worker.py")), str(src), str(out)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           cwd=str(Path(__file__).parent), creationflags=0x08000000)
+        if r.returncode != 0:
+            raise RuntimeError(f"La separación de voces falló: {r.stderr.strip()[-500:]}")
+        with open(out, "rb") as f:
+            return pickle.load(f)
 
 
 def _diarize(samples, sr=16000):

@@ -12,6 +12,11 @@ async function ask(body, onEvent, signal) {
   const res = await fetch(`${BASE}/chat`, {
     method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), signal,
   });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).detail || msg; } catch { /* not json */ }
+    throw new Error(msg || `Error ${res.status}`);
+  }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
@@ -26,6 +31,7 @@ async function ask(body, onEvent, signal) {
       if (line) onEvent(JSON.parse(line));
     }
   }
+  if (buf.trim()) onEvent(JSON.parse(buf)); // a last line without a newline
 }
 
 function Sources({ sources, onOpenMeeting }) {

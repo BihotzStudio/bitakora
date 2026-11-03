@@ -19,6 +19,10 @@ _TILE_RE = re.compile(r"^([^,]+), (?:el vídeo|el video|video|vídeo|silenciad|m
                       r"is |has |muted|camera|video is)", re.I)
 _SELF_RE = re.compile(r"^(?:Vídeo de mí mismo|Your video|Video of myself), ([^,]+)", re.I)
 
+# Video tiles are exposed as these controls; chat messages (list items, text) never count as a participant or
+# speaker, even if they read "Ana, tiene que…" or "seguimos hablando".
+_TILE_TYPES = ("MenuItemControl", "ImageControl")
+
 _local = threading.local()
 
 
@@ -90,7 +94,7 @@ def participants(window):
             return
         for ch in c.GetChildren():
             name = ch.Name
-            if name and ch.ControlTypeName in ("MenuItemControl", "ImageControl", "ListItemControl"):
+            if name and ch.ControlTypeName in _TILE_TYPES:
                 m = _SELF_RE.match(name)
                 if m:
                     me = m.group(1).strip()
@@ -115,7 +119,8 @@ _SPEAKING_RE = re.compile(r"\b(est[aá] hablando|hablando|is speaking|speaking)\
 
 
 def speaking(window, probe=None):
-    """Names Teams shows as speaking right now. probe: a set that collects every tile/element text seen."""
+    """Names Teams shows as speaking right now, read from the video tiles only. probe: a set that collects the
+    tile texts seen (no chat or other window text, which could be private)."""
     out = []
 
     def walk(c, depth):
@@ -123,12 +128,13 @@ def speaking(window, probe=None):
             return
         for ch in c.GetChildren():
             name = ch.Name or ""
-            if name and probe is not None and len(probe) < 400 and ("," in name or _SPEAKING_RE.search(name)):
-                probe.add(f"{ch.ControlTypeName}: {name[:200]}")
-            if name and _SPEAKING_RE.search(name):
-                m = _SELF_RE.match(name) or _TILE_RE.match(name) or re.match(r"^([^,]+),", name)
-                if m:
-                    out.append(m.group(1).strip())
+            tile = name and ch.ControlTypeName in _TILE_TYPES and (_SELF_RE.match(name) or _TILE_RE.match(name))
+            if tile:
+                if probe is not None and len(probe) < 100:
+                    probe.add(f"{ch.ControlTypeName}: {name[:200]}")
+                if _SPEAKING_RE.search(name):
+                    out.append(tile.group(1).strip())
+                continue
             walk(ch, depth + 1)
 
     try:
@@ -138,10 +144,19 @@ def speaking(window, probe=None):
     return list(dict.fromkeys(out))
 
 
+def _foreground_is(window):
+    import ctypes
+    return ctypes.windll.user32.GetForegroundWindow() == window.NativeWindowHandle
+
+
 def post_chat_message(window, text):
-    """Writes text in the meeting chat and sends it. Opens the chat panel if needed. Returns True if sent."""
+    """Writes text in the meeting chat and sends it. Opens the chat panel if needed. Returns True if sent.
+
+    It fills the box through UI Automation when Teams allows it; typing is the fallback, and only while the Teams
+    window is in front: keystrokes must never land in another app the user is writing in."""
     auto = _auto()
-    if not auto or not text.strip():
+    text = re.sub(r"[{}\r\n]+", " ", text or "").strip()
+    if not auto or not text:
         return False
     is_compose = lambda c, _depth: bool(re.search(r"mensaje|message", c.Name or "", re.I))  # noqa: E731
     box = window.EditControl(searchDepth=SEARCH_DEPTH, Compare=is_compose)
@@ -153,13 +168,27 @@ def post_chat_message(window, text):
         box = window.EditControl(searchDepth=SEARCH_DEPTH, Compare=is_compose)
         if not box.Exists(3, 0.3):
             return False
-    box.SetFocus()
-    auto.SendKeys(re.sub(r"[{}]", "", text), interval=0.005, waitTime=0.2)
-    send = window.ButtonControl(searchDepth=SEARCH_DEPTH, Name="Enviar")
-    if not send.Exists(0, 0):
-        send = window.ButtonControl(searchDepth=SEARCH_DEPTH, Name="Send")
+    filled = False
+    try:
+        box.GetValuePattern().SetValue(text)
+        filled = text in (box.GetValuePattern().Value or "")
+    except Exception:
+        pass
+    if not filled:
+        window.SetActive()
+        box.SetFocus()
+        if not _foreground_is(window):
+            return False
+        for word in re.findall(r"\S+\s*", text):  # word by word, checking Teams is still in front
+            if not _foreground_is(window):
+                return False
+            auto.SendKeys(word, interval=0.005, waitTime=0)
+    is_send = lambda c, _depth: (c.Name or "").strip().lower() in ("enviar", "send", "envia", "senden", "envoyer", "inviare")  # noqa: E731
+    send = window.ButtonControl(searchDepth=SEARCH_DEPTH, Compare=is_send)
     if send.Exists(0, 0):
         send.Click(simulateMove=False)
-    else:
+        return True
+    if _foreground_is(window) and box.HasKeyboardFocus:
         auto.SendKeys("{Enter}")
-    return True
+        return True
+    return False
