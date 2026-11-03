@@ -473,9 +473,25 @@ def briefs_worker():
         time.sleep(15 * 60)
 
 
+def on_auto_start(app_name, title, event):
+    """A call was detected with "Empezar a transcribir automáticamente" on: the same meeting the "Tomar notas"
+    button would create. A window named differently from the event (a 1:1 right after it) is a new meeting."""
+    norm = lambda s: (s or "").strip().lower()
+    ev = event if event and not (title and norm(title) != norm(event["title"])) else None
+    try:
+        m = create_meeting({"event": ev} if ev else {"title": title or f"Reunión en {app_name}"})
+        recorder.start(m["id"])
+    except Exception:
+        traceback.print_exc()
+        return False  # the detector shows "Reunión detectada" instead
+    print(f"grabación {m['id']} empezada sola: reunión detectada en {app_name}", flush=True)
+    hub.emit("meeting_autostarted", {"meeting_id": m["id"], "app": app_name, "title": m["title"]})
+    return True
+
+
 models.set_emitter(hub.emit)
 detector = Detector(calendar, recorder, hub.emit, lambda mid: bg(stop_and_enhance, mid), on_window_title,
-                    on_participants, on_speaking)
+                    on_participants, on_speaking, on_auto_start)
 
 
 @app.websocket("/ws")

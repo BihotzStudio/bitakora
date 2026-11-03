@@ -101,6 +101,14 @@ Mientras hay una llamada de Teams o Meet, aparece una pastilla pequeña siempre 
 
 No quita el foco a la llamada al aparecer. Se desactiva en Ajustes → Comportamiento.
 
+### Empezar a transcribir sola
+
+En Ajustes → Llamadas y Teams, **«Empezar a transcribir sola al detectar una reunión»** (desactivado por defecto) hace lo mismo que pulsar «Tomar notas» en cuanto detecta una llamada de Teams, Zoom o Google Meet: crea la reunión con el título del calendario o de la ventana y empieza a transcribir, sin preguntar. Avisa con una notificación y abre la reunión.
+
+- Solo con esas aplicaciones: si otra página del navegador usa el micrófono, sigue apareciendo el aviso de «Reunión detectada» para que decidas tú.
+- Si paras a mano durante la llamada, no vuelve a empezar hasta la siguiente llamada.
+- «Ignorar» en un aviso anterior también pausa el arranque automático durante 30 minutos.
+
 ### Llamadas de Teams: detección, participantes y fin de la llamada
 
 Con el micro silenciado, Teams suelta el micrófono y la llamada pasaba desapercibida. Ahora la app lee la ventana de la reunión de Teams con la accesibilidad de Windows (en local, sin permisos ni subtítulos):

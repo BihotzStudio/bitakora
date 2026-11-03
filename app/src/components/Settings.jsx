@@ -120,7 +120,7 @@ export default function Settings({ onClose, onSaved }) {
   const SECTIONS = [
     { id: 'general', icon: '⚙', title: 'General', summary: `${s.user_name || 'Sin nombre'} · ${s.auto_enhance ? 'notas al terminar' : 'notas a mano'}` },
     { id: 'calendar', icon: '📅', title: 'Calendario', summary: cal?.account ? `Outlook: ${cal.account}${s.ics_url ? ' · ICS' : ''}` : s.ics_url ? 'Calendario ICS' : 'Sin conectar' },
-    { id: 'calls', icon: '📞', title: 'Llamadas y Teams', summary: `${s.auto_detect ? 'Detección automática' : 'Sin detección'} · ${s.auto_stop ? 'para al colgar' : 'parada manual'}` },
+    { id: 'calls', icon: '📞', title: 'Llamadas y Teams', summary: `${!s.auto_detect ? 'Sin detección' : s.auto_start ? 'Transcribe sola al detectar' : 'Detección automática'} ·${s.auto_stop ? 'para al colgar' : 'parada manual'}` },
     { id: 'audio', icon: '🎙', title: 'Audio y transcripción', summary: `${s.mic_device || 'Micrófono predeterminado'} · Whisper ${s.whisper_model}` },
     { id: 'notes', icon: '📝', title: 'Notas', summary: `Plantilla: ${[...(templates || []), ...(s.custom_templates || [])].find((t) => t.id === s.default_template)?.name || s.default_template}` },
     { id: 'models', icon: '✦', title: 'Modelos de IA', summary: `${s.llm_model} · ${s.fast_llm_model}` },
@@ -206,6 +206,7 @@ export default function Settings({ onClose, onSaved }) {
           {section === 'calls' && (
             <>
               <label className="check"><input type="checkbox" checked={s.auto_detect} onChange={set('auto_detect')} /> Detectar reuniones automáticamente (Teams, Meet…)</label>
+              <label className="check"><input type="checkbox" checked={!!s.auto_start && s.auto_detect} disabled={!s.auto_detect} onChange={set('auto_start')} /> Empezar a transcribir sola al detectar una reunión de Teams, Zoom o Meet (sin preguntar)</label>
               <label className="check"><input type="checkbox" checked={s.floating_button !== false} onChange={set('floating_button')} /> Botón flotante para empezar o parar durante una llamada</label>
               <label className="check"><input type="checkbox" checked={s.auto_stop} onChange={set('auto_stop')} /> Terminar al colgar (en Teams) o cuando nadie hable (otras reuniones)</label>
               <Field label="Minutos de silencio para dar por terminada una reunión que no es de Teams">

@@ -19,6 +19,8 @@ PEOPLE_EVERY_S = 20  # how often the participants are read from the call window
 SPEAKING_EVERY_S = 2  # how often the active speaker is read from the call window
 SPEAKING_GIVE_UP_S = 300  # no speaking mark in this long: this Teams doesn't expose it
 PROBE_PATH = config.APP_DIR / "teams_probe.txt"  # what Teams exposes, to check the speaking signal
+# Calls that may start transcribing on their own. Not "Navegador": any web page using the mic would count.
+AUTO_START_APPS = ("Microsoft Teams", "Microsoft Teams (web)", "Zoom", "Google Meet")
 
 
 def _in_use(key):
@@ -132,11 +134,13 @@ def _meet_title(titles):
 class Detector:
     """Polls every few seconds; emits meeting_detected / meeting_ended / event_starting."""
 
-    def __init__(self, calendar, recorder, emit, on_auto_stop, on_title, on_participants, on_speaking=None):
+    def __init__(self, calendar, recorder, emit, on_auto_stop, on_title, on_participants, on_speaking=None,
+                 on_auto_start=None):
         self.calendar = calendar
         self.recorder = recorder
         self.emit = emit
         self.on_auto_stop = on_auto_stop
+        self.on_auto_start = on_auto_start  # (app, title, event) -> True if it started transcribing
         self.on_title = on_title  # (meeting_id, window title) while recording
         self.on_participants = on_participants  # (meeting_id, [names], own name) from the Teams call
         self.on_speaking = on_speaking  # (meeting_id, ts, [names]) who Teams shows as speaking
@@ -194,7 +198,11 @@ class Detector:
                 self.notified_events.add(ev["id"])
                 self.emit("event_starting", {"event": ev})
         if app and app != self.active_app and now > self.dismissed_until:
-            self.emit("meeting_detected", {"app": app, "title": title, "event": self.calendar.current_event()})
+            event = self.calendar.current_event()
+            started = s["auto_start"] and app in AUTO_START_APPS and self.on_auto_start and \
+                self.on_auto_start(app, title, event)
+            if not started:
+                self.emit("meeting_detected", {"app": app, "title": title, "event": event})
         self.active_app = app
 
     def _sample_speakers(self, mid, hwnd):

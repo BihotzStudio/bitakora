@@ -45,6 +45,7 @@ DEFAULTS = {
     "ics_url": "",
     # Behaviour
     "auto_detect": True,
+    "auto_start": False,  # start transcribing on its own when a Teams, Zoom or Meet call is detected
     "auto_stop": True,
     "floating_button": True,  # floating start/stop button while a call is going on
     "auto_stop_silence_s": 180,  # stop after this long with nobody speaking (only once someone has spoken)

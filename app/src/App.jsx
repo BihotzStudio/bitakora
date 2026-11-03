@@ -235,6 +235,13 @@ export default function App() {
         pushToast({ key: 'detected', kind: 'detected', ...data, sticky: true });
         notify(`Reunión detectada · ${data.app}`, data.event ? data.event.title : 'Pulsa para empezar a tomar notas', () => {});
         break;
+      case 'meeting_autostarted':
+        setToasts((ts) => ts.filter((t) => t.key !== 'detected'));
+        loadMeetings();
+        go('meeting', data.meeting_id);
+        pushToast({ key: `auto-${data.meeting_id}`, kind: 'info', title: 'Transcribiendo', body: `Reunión detectada en ${data.app}: he empezado a tomar notas.` });
+        notify(`Transcribiendo · ${data.app}`, data.title);
+        break;
       case 'event_starting':
         pushToast({ key: `ev-${data.event.id}`, kind: 'starting', event: data.event, sticky: true });
         notify('Tu reunión empieza en 1 minuto', data.event.title);
@@ -246,7 +253,7 @@ export default function App() {
       default:
         break;
     }
-  }, [loadMeetings, loadCurrent, loadEvents, pushToast]);
+  }, [loadMeetings, loadCurrent, loadEvents, pushToast, go]);
 
   useEffect(() => connectEvents(onEvent, setOnline), [onEvent]);
 
