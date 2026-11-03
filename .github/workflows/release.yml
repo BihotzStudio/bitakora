@@ -5,6 +5,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:  # rebuild the release of the version in package.json by hand
 
 permissions:
   contents: write
