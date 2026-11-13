@@ -114,7 +114,7 @@ En Ajustes → Llamadas y Teams, **«Empezar a transcribir sola al detectar una 
 Con el micro silenciado, Teams suelta el micrófono y la llamada pasaba desapercibida. Ahora la app lee la ventana de la reunión de Teams con la accesibilidad de Windows (en local, sin permisos ni subtítulos):
 
 - **Hay llamada** mientras la ventana tiene el botón «Salir»; aunque estés silenciado.
-- **Al colgar** (el botón «Salir» desaparece 3 s) la transcripción se para sola y se escriben las notas.
+- **Al colgar** (el botón «Salir» desaparece 20 s) la transcripción se para sola y se escriben las notas. Compartir pantalla esconde la llamada unos segundos: ese margen evita que la transcripción se corte. Si en ese tiempo entras en otra llamada de Teams, la anterior se cierra en el acto.
 - **Participantes:** los nombres de los mosaicos de vídeo se añaden a los asistentes de la reunión (salen en las notas, en *Personas* y ayudan a Whisper con los nombres).
 - **Voces:** si se sabe quién estaba, solo se buscan las huellas de esas personas. En una llamada con una sola persona más y una sola voz, esa voz recibe su nombre y se guarda su huella.
 - **Quién habla (como Granola):** durante la llamada se lee cada 2 s si Teams marca a alguien como «hablando», y al terminar cada voz recibe el nombre que Teams mostró mientras hablaba (si lo hizo en al menos 4 muestras y en el 60 % de ellas). Tiene prioridad sobre las huellas. En la versión de Teams probada (con pantalla compartida) no apareció esa marca, así que si en 5 minutos no la ve deja de buscarla; lo que Teams expone queda en `%APPDATA%\Bitakora\teams_probe.txt`. Se desactiva en Ajustes → Teams.

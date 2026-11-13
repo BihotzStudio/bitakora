@@ -13,7 +13,11 @@ import teams_call
 MIC_KEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
 BROWSERS = ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "arc.exe", "vivaldi.exe")
 SELF_MARKERS = ("python", "electron", "meeting-notes", "meetingnotes")
-TEAMS_GONE_S = 3  # Teams no longer shows the call for this long: the user hung up (a re-render hides it ~1 s)
+# Teams no longer shows the call for this long: the user hung up. A re-render hides it ~1 s, and sharing the
+# screen (the meeting window minimizes and the compact view opens) hid it up to ~13 s: 3 s cut meetings in two.
+TEAMS_GONE_S = 20
+# Window titles Teams gives the call itself, not the meeting's name: never a sign of a different call.
+GENERIC_CALL_TITLES = {"", "vista compacta de la reunión", "compact meeting view"}
 TICK_S, TICK_RECORDING_S = 3, 1  # poll faster while recording, so hanging up stops it within seconds
 PEOPLE_EVERY_S = 20  # how often the participants are read from the call window
 SPEAKING_EVERY_S = 2  # how often the active speaker is read from the call window
@@ -252,9 +256,19 @@ class Detector:
         mid = self.recorder.meeting_id
         if self.rec is None or self.rec["mid"] != mid:
             self.rec = {"mid": mid, "app_seen": False, "app_gone": None, "win_seen": False, "win_gone": None,
-                        "teams_seen": False, "teams_gone": None, "people_at": 0.0}
+                        "teams_seen": False, "teams_gone": None, "teams_title": None, "people_at": 0.0}
         r = self.rec
         if teams:
+            # The call vanished and Teams now shows another one (hung up and joined the next meeting within
+            # TEAMS_GONE_S): this recording is over, and the new call is detected as a meeting of its own.
+            t = (teams["title"] or "").strip()
+            specific = t.lower() not in GENERIC_CALL_TITLES
+            if s["auto_stop"] and r["teams_gone"] and specific and r["teams_title"] and t != r["teams_title"]:
+                self._end(mid, f"has pasado a otra llamada de Teams ({t})")
+                self.active_app = None
+                return
+            if specific:
+                r["teams_title"] = t
             r["teams_seen"], r["teams_gone"] = True, None
             hwnd = teams["window"].NativeWindowHandle
             if s["live_speaker_names"] and self.on_speaking and self._speaking_for != mid:
@@ -297,7 +311,10 @@ class Detector:
         elif silence > s["auto_stop_silence_s"]:
             reason = f"nadie ha hablado en {int(silence // 60)} minutos"
         if reason:
-            self._log(f"fin de reunión {mid}: {reason}")
-            self.rec = None
-            self.emit("meeting_ended", {"meeting_id": mid, "reason": reason})
-            self.on_auto_stop(mid)
+            self._end(mid, reason)
+
+    def _end(self, mid, reason):
+        self._log(f"fin de reunión {mid}: {reason}")
+        self.rec = None
+        self.emit("meeting_ended", {"meeting_id": mid, "reason": reason})
+        self.on_auto_stop(mid)
