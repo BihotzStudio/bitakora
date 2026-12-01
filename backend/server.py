@@ -262,10 +262,13 @@ def run_enhance(mid):
             meeting, segments, on_status=status,
             on_delta=lambda d: hub.emit("enhance_delta", {"meeting_id": mid, "delta": d}),
         )
-        # Properties and tags the user added in Obsidian survive regenerating the notes.
+        # Properties and tags the user added in Obsidian survive regenerating the notes, and so does what the
+        # meeting was created with: the calendar series (groups a recurring meeting even if its title changes)
+        # and the call it came from.
         current = store.get_meeting(mid)
         old_meta = current.get("meta") or {}
-        meta.update({k: old_meta[k] for k in ("fm_extra", "tags", "template") if k in old_meta})
+        meta.update({k: old_meta[k] for k in ("fm_extra", "tags", "template", "series_id", "from_call")
+                     if k in old_meta})
         # The notes were edited in Obsidian (already imported): keep a copy of that version before replacing it.
         old_path = current.get("obsidian_path")
         if old_meta.get("obsidian_edited") and old_path and os.path.exists(old_path):

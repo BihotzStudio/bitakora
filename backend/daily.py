@@ -265,12 +265,20 @@ def relink_nav(retrack=None):
         i = title + 1
         while i < len(lines) and not lines[i].strip():
             i += 1
-        if i >= len(lines) or not lines[i].startswith("[[Diario/") or not _NAV.match(lines[i].strip()):
-            continue
         nav = nav_line(*neighbours(d, days))
-        if lines[i] == nav:
+        first = lines[i].strip() if i < len(lines) else ""
+        if first.startswith("[[") and "Diario/" in first and not (first.startswith("[[Diario/") and _NAV.match(first)):
+            continue  # a line of journal links in another shape: left as it is
+        has_nav = first.startswith("[[Diario/")
+        if not has_nav:
+            # The first journal of a vault was written with no neighbours, so without a ← → line: add it under
+            # the title (one blank line around it), leaving the journal's content as it is.
+            if not nav:
+                continue
+            lines[title + 1:i] = ["", nav, ""]
+        elif lines[i] == nav:
             continue
-        if nav:
+        elif nav:
             lines[i] = nav
         else:
             del lines[i]
