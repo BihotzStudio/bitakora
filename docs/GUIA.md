@@ -7,6 +7,7 @@ App de escritorio para Windows que:
 - **Escribe las notas** al terminar, partiendo de lo que tú anotaste, con `qwen3:14b` en Ollama. Lo que escribiste tú sale en negro y lo que añade la IA, en gris.
 - **Las guarda en Obsidian**: crea la nota de la reunión, la transcripción y notas de *Personas* y *Temas* con su historial, que van formando una base de conocimiento enlazada.
 - **Te avisa en directo** cuando surge una duda o se vuelve a debatir algo que ya quedó claro en otra reunión («↺ Ya se resolvió en una reunión») o en tu documentación («📄 Ya está documentado»). Si la reunión solo continúa un tema anterior (avances, seguir con lo acordado), no avisa. Funciona en dos pasos con `qwen3:8b`: primero detecta si en el último minuto hay una duda o un debate de verdad y lo formula como pregunta; después busca esa pregunta en el vault (`bge-m3`) y solo avisa si una nota anterior la responde de forma cerrada, con una cita literal que se comprueba en código. Lo que quedó «pendiente» o «sin definir» no cuenta.
+- **Te sugiere algo cuando la reunión se atasca** en una duda o un debate que ninguna nota resuelve («💡 Sugerencia»): un criterio para decidir, la opción que encaja y por qué, un riesgo que nadie ha dicho o la pregunta exacta que habría que hacer. Para no molestar, solo sale si la duda importa (bloquea una decisión o un trabajo), si sigue sin resolverse en la siguiente comprobación (o el debate está claramente atascado), si el modelo tiene algo concreto que aportar (si no, calla), y como mucho una vez cada 8 minutos y 4 veces por reunión. Se desactiva en Ajustes → Obsidian y conocimiento → Avisos en directo.
 - **Pensada para reuniones técnicas en español con términos en inglés.** Hay un glosario técnico que orienta a Whisper, y antes de escribir las notas se corrigen los términos mal transcritos (p. ej. «pul request» → «pull request»). El glosario se amplía solo con cada reunión y se edita en Ajustes.
 
 Ningún audio ni texto sale del ordenador. Lo único que usa la red es la consulta al calendario.
@@ -17,10 +18,13 @@ Ningún audio ni texto sale del ordenador. Lo único que usa la red es la consul
 backend/   Python (FastAPI en 127.0.0.1:8765)
   audio.py          captura micro + loopback WASAPI, segmentación por pausas
   transcriber.py    faster-whisper (CUDA, float16)
-  recorder.py       sesión en directo + aviso de temas ya tratados
+  recorder.py       sesión en directo + aviso de temas ya tratados y sugerencias en debates
   detector.py       detección de llamadas (registro de privacidad de Windows + títulos de ventana)
   teams_call.py     llamada de Teams, participantes, quién habla y aviso en el chat (UI Automation)
   briefs.py         resumen antes de una reunión a partir de las anteriores
+  series.py         reuniones recurrentes: histórico en la app y página en Obsidian
+  vault_maintenance.py  orden diario del vault (carpetas por fecha, duplicados, enlaces, nombres ignorados)
+  graph.py          notas y enlaces del vault para el grafo
   calendar_source.py Microsoft Graph (MSAL) o URL ICS
   notes.py          prompts para notas mejoradas y metadatos
   obsidian.py       escritura en el vault
@@ -108,6 +112,17 @@ En Ajustes → Llamadas y Teams, **«Empezar a transcribir sola al detectar una 
 - Solo con esas aplicaciones: si otra página del navegador usa el micrófono, sigue apareciendo el aviso de «Reunión detectada» para que decidas tú.
 - Si paras a mano durante la llamada, no vuelve a empezar hasta la siguiente llamada.
 - «Ignorar» en un aviso anterior también pausa el arranque automático durante 30 minutos.
+- **Llamadas sin respuesta:** si llamas a alguien y no lo coge (Teams dice «no está disponible», salta el buzón, o en tres
+  minutos el otro lado no dice nada), al colgar la grabación se descarta en vez de guardarse como reunión. Pasa también con
+  grabaciones de menos de un minuto en las que no se dice nada. Nunca se descarta una reunión en la que has escrito notas.
+  La campana avisa de lo descartado.
+
+### Notificaciones (la campana)
+
+Los avisos de la app ya no se quedan flotando sobre la página: van a la **campana** de arriba a la derecha, que cuenta los
+nuevos (y se mueve cuando llega algo que pide atención: una llamada detectada, una sugerencia, un error). Al abrirla ves cada
+aviso en detalle con sus botones («Tomar notas», «Abrir», «Seguir grabando»…), y se quitan uno a uno o con «Borrar todo». Se
+guardan unos días; las llamadas detectadas, solo un par de horas. Las notificaciones de Windows siguen igual.
 
 ### Llamadas de Teams: detección, participantes y fin de la llamada
 
@@ -130,7 +145,34 @@ Si la usas desde el código, `.\install-shortcuts.ps1` compila la interfaz y cre
 
 ### Obsidian
 
-El vault por defecto es `Documentos\Bitakora` (se elige en la bienvenida y se cambia en Ajustes). En Obsidian, ábrelo con *Abrir carpeta como vault*. Las reuniones van a `Reuniones/`. Cualquier otra nota que pongas en el vault (por ejemplo, documentación técnica en `Docs/`) cuenta como documentación para los avisos. Se reindexa cada 10 minutos y solo procesa los archivos que han cambiado. En Ajustes → «Otras carpetas a consultar» puedes añadir tus vaults actuales (por ejemplo `Knowledge`): se indexan solo para lectura y así los avisos en directo también encuentran lo que ya tienes.
+El vault por defecto es `Documentos\Bitakora` (se elige en la bienvenida y se cambia en Ajustes). En Obsidian, ábrelo con *Abrir carpeta como vault*. Estructura:
+
+```
+Reuniones/2026/11/13/2026-11-13 1033 - X-Team Daily.md      ← una carpeta por año, mes y día
+Transcripciones/2026/11/13/2026-11-13 1033 - X-Team Daily.md
+Diario/2026/11/2026-11-13.md                                ← año y mes (un diario por día)
+Notas del día/2026/11/2026-11-13.md
+Reuniones recurrentes/X-Team Daily.md                       ← historial de cada reunión que se repite
+Personas/ · Temas/                                          ← una nota por persona y por tema
+```
+
+Cada persona y cada tema tienen **una sola nota**: «CLS (Cumulative Layout Shift)», «cls» o «CLS e INP» se escriben en la nota `CLS`, y «Ana» o «Ana García» en la de «Ana García López» si es la única Ana. Los nombres unidos quedan como `aliases` de la nota; si quieres unir dos a mano, añade el nombre a los `aliases` de la que se queda.
+
+**Qué es un tema y qué es una persona.** Un tema es algo que vuelve a salir (un sistema, un producto, un proyecto, una
+práctica del equipo) con un nombre corto: se prefiere el tema general que ya existe («Tests», no «Tests de Browser»), y no se
+crean temas para una PR, una tarea, un estado («Despliegues inminentes») o una frase. Una persona es un asistente (calendario o
+Teams) o alguien mencionado con nombre y apellido; las salas («Meeting Room …») y los equipos («Sysops») no lo son, y un nombre
+suelto que solo se oye en la conversación no crea nota (suelen ser palabras mal transcritas). En Ajustes → Obsidian puedes
+apuntar temas o nombres que no quieres nunca en el vault.
+
+**Orden automático.** Cada día (si no estás grabando) Bitakora ordena el vault: mueve a su carpeta lo que esté fuera de sitio, une personas y temas duplicados (también los que unes tú con `aliases`), quita notas vacías, placeholders («Persona 2») y lo que hayas marcado como ignorado, borra de las notas de personas y temas las líneas que apuntan a reuniones que ya no existen, arregla los enlaces, enlaza cada diario con el anterior y el siguiente que existan (no con fines de semana vacíos) y actualiza las páginas de reuniones recurrentes. Las llamadas repetidas con una persona tienen su página como «Llamadas con …», para no confundirse con su nota de persona. Una vez por semana, además, el modelo local agrupa temas que son lo mismo con otro nombre o que son un caso concreto de otro más general. Lo que se quita va a la papelera de Obsidian (`.trash`). Se desactiva o se lanza a mano en Ajustes → Obsidian y conocimiento → «Orden del vault».
+
+**Grafo.** La pestaña **Grafo** dibuja el vault como el grafo de Obsidian: cada nota es un punto (color por carpeta, tamaño por
+número de enlaces) y cada `[[enlace]]` una línea. Se mueve arrastrando el fondo, se acerca con la rueda, se recolocan los
+puntos arrastrándolos, y al pasar por encima se resaltan sus enlaces. Un clic abre la reunión en la app (o la nota en
+Obsidian). Arriba se buscan notas, y a la izquierda se ocultan carpetas, las transcripciones o las notas sin enlaces.
+
+Cualquier otra nota que pongas en el vault (por ejemplo, documentación técnica en `Docs/`) cuenta como documentación para los avisos. Se reindexa cada 10 minutos y solo procesa los archivos que han cambiado. En Ajustes → «Otras carpetas a consultar» puedes añadir tus vaults actuales (por ejemplo `Knowledge`): se indexan solo para lectura y así los avisos en directo también encuentran lo que ya tienes.
 
 ### Calendario (Outlook y Google)
 
@@ -139,6 +181,10 @@ En Ajustes pulsa **Conectar Outlook**: se abre el navegador, inicias sesión con
 - **Si tu empresa no deja aceptar el permiso** («Se necesita la aprobación del administrador»), un administrador de Microsoft 365 tiene que aprobar Bitakora una vez para toda la organización. Mientras tanto, usa la URL ICS.
 - **URL ICS (sin iniciar sesión):** Outlook web → Configuración → Calendario → Calendarios compartidos → *Publicar un calendario* → copia el enlace ICS y pégalo en Ajustes → Opciones avanzadas. Algunas empresas tienen desactivada la publicación.
 - **Google Calendar:** Google Calendar → Configuración → tu calendario → *Integrar el calendario* → **Dirección secreta en formato iCal**. Pégala en Ajustes → Calendario. No hay que iniciar sesión y los enlaces de Meet de cada evento se leen igual. Esa dirección da acceso de lectura a tu calendario: no la compartas. Se puede usar a la vez que Outlook; los eventos se juntan.
+- **Si no se actualiza:** en «Próximamente», ↻ dice a qué hora se leyó el calendario por última vez y lo vuelve a leer al
+  pulsarlo. Si Outlook no responde (sin red, VPN, la sesión caducada) se sigue viendo la última copia buena con un aviso del
+  motivo, y se reintenta solo cada vez más espaciado (30 s, 1, 2, 5 y 10 min). Antes, un fallo de red dejaba el calendario
+  sin refrescar y la app esperando. Las reuniones rechazadas y las salas no salen.
 - **Registro propio de la organización:** si tu empresa prefiere usar su propia app de Entra ID, en Opciones avanzadas se pone su Client ID y su tenant (cliente público con redirect `http://localhost` y permiso delegado `Calendars.Read`).
 
 ## Calidad de la transcripción
@@ -170,6 +216,7 @@ En Ajustes pulsa **Conectar Outlook**: se abre el navegador, inicias sesión con
 - **Sobre ti:** un texto con tu puesto y tus proyectos que orienta las notas, los resúmenes previos, los correos y el chat.
 - **De dónde sale cada punto:** cada viñeta de las notas lleva el minuto de la transcripción del que sale; al pulsarlo se abre la transcripción en esa frase. En Obsidian esas marcas no se escriben. Se desactiva en Ajustes → Notas.
 - **Correo de seguimiento:** al terminar se redacta un borrador para los asistentes (pestaña ✉ Correo), que se puede editar, copiar o abrir en el programa de correo.
+- **Reunión recurrente:** si la reunión se repite (misma serie del calendario o mismo título, p. ej. «X-Team Daily»), arriba de la nota sale «↻ Reunión recurrente» con las anteriores: fecha, resumen y lo que quedó pendiente; un clic abre cada una. En Obsidian, cada serie tiene su página en `Reuniones recurrentes/`.
 - **Antes de la reunión:** con ✦ en «Próximamente», o al abrir la nota de una reunión que aún no ha empezado, sale un resumen de 2-4 puntos de lo que se habló la última vez con esas personas o en esa misma reunión recurrente. Se preparan solos para las reuniones de las próximas 12 horas cuando la app está libre.
 - **Discreción:** las notas, el resumen, los temas, el diario y el correo omiten lo personal y las críticas a personas.
 
@@ -193,7 +240,7 @@ En Ajustes pulsa **Conectar Outlook**: se abre el navegador, inicias sesión con
 - **Al acabar el día** (pasada la medianoche, o al abrir la app si estaba cerrada; también con «Guardar ahora en Obsidian»):
   - El modelo local revisa las notas y añade lo relevante (decisiones, datos técnicos, soluciones, aprendizajes) a la nota del tema correspondiente en `Temas/`, reutilizando los temas existentes, con la fecha y un enlace.
   - Lo trivial y los recordatorios se descartan.
-  - Las notas originales y las tareas se guardan en `Notas del día/AAAA-MM-DD.md`.
+  - Las notas originales y las tareas se guardan en `Notas del día/AAAA/MM/AAAA-MM-DD.md`.
   - Si cambias las notas de un día ya guardado, se vuelven a procesar sin duplicar nada.
 
 ### Diario
@@ -206,7 +253,7 @@ En Ajustes pulsa **Conectar Outlook**: se abre el navegador, inicias sesión con
   - los riesgos o temas que se repiten.
 - Con las flechas ‹ › saltas entre los días que tuvieron reuniones.
 - Se regenera solo cuando terminan las notas de una reunión de ese día, o cuando pones nombre a una voz. También se puede regenerar a mano.
-- Se guarda en Obsidian en `Diario/AAAA-MM-DD.md`, con enlaces al día anterior y siguiente y a cada reunión. El chat lo usa como fuente; los avisos en directo, no (apuntan a la reunión original).
+- Se guarda en Obsidian en `Diario/AAAA/MM/AAAA-MM-DD.md`, con enlaces al diario anterior y siguiente que existan y a cada reunión. El chat lo usa como fuente; los avisos en directo, no (apuntan a la reunión original).
 
 ### Medir la precisión (WER)
 

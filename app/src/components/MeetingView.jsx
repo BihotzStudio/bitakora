@@ -39,9 +39,56 @@ function FollowUp({ meeting }) {
   );
 }
 
+// Recurring meeting (same calendar series or same title): the previous meetings, newest first, with their
+// summary and what was left pending. Open before the meeting; folded once this one has notes.
+function SeriesHistory({ meeting, onOpenMeeting }) {
+  const [data, setData] = useState(null);
+  const [open, setOpen] = useState(!meeting.enhanced_md);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    setData(null);
+    api.get(`/meetings/${meeting.id}/series`).then(setData).catch(() => setData(null));
+  }, [meeting.id, meeting.title]);
+  if (!data?.meetings?.length) return null;
+  const items = all ? data.meetings : data.meetings.slice(0, 5);
+  const date = (ts) => new Date(ts * 1000).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' });
+  return (
+    <div className="series">
+      <button className="series-head" onClick={() => setOpen((o) => !o)}>
+        <span>↻ Reunión recurrente · {data.meetings.length} {data.meetings.length === 1 ? 'anterior' : 'anteriores'}</span>
+        <span className="series-toggle">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && (
+        <ul className="series-list">
+          {items.map((m) => (
+            <li key={m.id}>
+              <button className="series-item" onClick={() => onOpenMeeting?.(m.id)}>
+                <span className="series-date">{date(m.start_ts)} · {time(m.start_ts)}</span>
+                {m.title !== meeting.title && <span className="series-title">{m.title}</span>}
+                {m.summary
+                  ? <span className="series-summary">{m.summary}</span>
+                  : <span className="series-summary muted">{m.status === 'done' ? 'Sin notas' : 'Sin empezar'}</span>}
+                {m.pending?.length > 0 && (
+                  <span className="series-pending">
+                    {m.pending.map((t, i) => <span key={i}>☐ {t.replace(/\*\*/g, '')}</span>)}
+                  </span>
+                )}
+              </button>
+            </li>
+          ))}
+          {data.meetings.length > items.length && (
+            <li><button className="chip ghost" onClick={() => setAll(true)}>Ver las {data.meetings.length}</button></li>
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export default function MeetingView({
   meeting, settings, recording, busy, levels, transcriberStatus, enhance,
-  onPatch, onStart, onStop, onEnhance, onDelete, onAsk, onAddTodos, onCorrectSegment, onReload, focusSegmentId = null,
+  onPatch, onStart, onStop, onEnhance, onDelete, onAsk, onAddTodos, onCorrectSegment, onReload, onOpenMeeting,
+  focusSegmentId = null,
 }) {
   const [title, setTitle] = useState(meeting.title);
   const [notes, setNotes] = useState(meeting.notes_md || '');
@@ -122,6 +169,8 @@ export default function MeetingView({
               Borrar
             </button>
           </div>
+
+          <SeriesHistory meeting={meeting} onOpenMeeting={onOpenMeeting} />
 
           {wantsBrief && brief !== null && (
             <div className="brief">

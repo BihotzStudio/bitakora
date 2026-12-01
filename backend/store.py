@@ -159,6 +159,16 @@ class Store:
             ).fetchall()
         return [self._meeting(r) for r in rows]
 
+    def meeting_index(self):
+        """Light rows for grouping recurring meetings: no notes, just what identifies the meeting."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id, title, start_ts, status, summary, obsidian_path, calendar_event_id,"
+                " json_extract(meta, '$.series_id') AS series_id, enhanced_md != '' AS has_notes"
+                " FROM meetings ORDER BY start_ts"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def get_meeting(self, mid, with_segments=False):
         with self.lock:
             row = self.db.execute("SELECT * FROM meetings WHERE id=?", (mid,)).fetchone()
@@ -345,6 +355,23 @@ class Store:
         with self.lock:
             self.db.execute("INSERT OR REPLACE INTO daily (date, md, meeting_ids, obsidian_path, updated_ts) VALUES (?,?,?,?,?)",
                             (day, md, json.dumps(meeting_ids), obsidian_path, time.time()))
+            self.db.commit()
+
+    def all_dailies(self):
+        with self.lock:
+            return [r["date"] for r in self.db.execute("SELECT date FROM daily ORDER BY date").fetchall()]
+
+    def repoint_file(self, old, new):
+        """A vault file moved (vault clean-up): meetings, journals and day notes that point to it follow."""
+        with self.lock:
+            self.db.execute("UPDATE meetings SET obsidian_path=? WHERE obsidian_path=?", (new, old))
+            self.db.execute("UPDATE daily SET obsidian_path=? WHERE obsidian_path=?", (new, old))
+            for r in self.db.execute("SELECT date, result FROM day_notes WHERE result IS NOT NULL").fetchall():
+                res = json.loads(r["result"])
+                if isinstance(res, dict) and res.get("path") == old:
+                    res["path"] = new
+                    self.db.execute("UPDATE day_notes SET result=? WHERE date=?",
+                                    (json.dumps(res, ensure_ascii=False), r["date"]))
             self.db.commit()
 
     def dailies_before(self, day, n):

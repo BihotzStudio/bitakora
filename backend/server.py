@@ -25,11 +25,14 @@ import daily
 import daynotes
 import finalpass
 import glossary
+import graph
 import llm
 import models
 import speakers
 import notes
 import obsidian
+import series
+import vault_maintenance
 from calendar_source import Calendar
 from detector import Detector
 from knowledge import Knowledge
@@ -49,6 +52,7 @@ async def lifespan(_app):
     bg(sync.run_forever)
     bg(day_notes_worker)
     bg(briefs_worker)
+    bg(maintenance_worker)
     bg(lambda: (time.sleep(20), models.ensure()))  # a configured model that is missing gets downloaded
     yield
 
@@ -141,13 +145,13 @@ def is_generic_title(title):
     return not title or title == "Nueva reunión" or title.startswith("Reunión en ")
 
 
-def write_note(meeting, transcript=None, force=False, pull=True):
+def write_note(meeting, transcript=None, force=False, pull=True, light=False):
     """(Re)writes the meeting's Obsidian note + transcript, renaming them if the title changed.
     Pending edits made in Obsidian are imported first so they end up in the rewritten note.
     A note the user deleted in Obsidian is only recreated when forced (regenerating the notes)."""
     mid = meeting["id"]
     with _note_lock(mid):
-        return _write_note(mid, transcript, force, pull)
+        return _write_note(mid, transcript, force, pull, light)
 
 
 _note_locks = {}
@@ -160,7 +164,9 @@ def _note_lock(mid):
         return _note_locks.setdefault(mid, threading.Lock())
 
 
-def _write_note(mid, transcript, force, pull):
+def _write_note(mid, transcript, force, pull, light=False):
+    """light: the vault clean-up rewriting every note (no re-embedding now: changed files are reindexed in the
+    background; the recurring-meeting pages are written once at the end)."""
     if pull:
         sync.pull_meeting(mid)
     meeting = store.get_meeting(mid)  # the latest version, not the caller's snapshot
@@ -174,12 +180,20 @@ def _write_note(mid, transcript, force, pull):
         transcript = notes.format_transcript(store.segments(mid), meeting["start_ts"],
                                              config.get()["user_name"] or "Yo")
     old = meeting.get("obsidian_path")
-    path = notes.save_to_obsidian(meeting, meeting["enhanced_md"], meta, transcript, io=sync.io())
+    ser = series.series_of(store, mid)
+    path = notes.save_to_obsidian(meeting, meeting["enhanced_md"], meta, transcript, io=sync.io(),
+                                  series={"name": ser["name"], "path": ser["path"]} if ser else None)
     store.update_meeting(mid, obsidian_path=path, meta=meta)
     if old and old != path:
         store.delete_chunks(old)
+    if light:
+        return path
     try:
         knowledge.index_file(path)
+        if ser:  # the series page lists this meeting (with its new summary/path)
+            sp = series.write_note(store, series.series_of(store, mid), io=sync.io())
+            if sp:
+                knowledge.index_file(sp)
     except Exception:
         traceback.print_exc()
     return path
@@ -245,10 +259,13 @@ def run_enhance(mid):
             meeting, segments, on_status=status,
             on_delta=lambda d: hub.emit("enhance_delta", {"meeting_id": mid, "delta": d}),
         )
-        # Properties and tags the user added in Obsidian survive regenerating the notes.
+        # Properties and tags the user added in Obsidian survive regenerating the notes, and so does what the
+        # meeting was created with: the calendar series (groups a recurring meeting even if its title changes)
+        # and the call it came from.
         current = store.get_meeting(mid)
         old_meta = current.get("meta") or {}
-        meta.update({k: old_meta[k] for k in ("fm_extra", "tags", "template") if k in old_meta})
+        meta.update({k: old_meta[k] for k in ("fm_extra", "tags", "template", "series_id", "from_call")
+                     if k in old_meta})
         # The notes were edited in Obsidian (already imported): keep a copy of that version before replacing it.
         old_path = current.get("obsidian_path")
         if old_meta.get("obsidian_edited") and old_path and os.path.exists(old_path):
@@ -345,7 +362,7 @@ def daily_worker():
     while True:
         day_iso = daily_queue.get()
         try:
-            while recorder.recording or enhancing:
+            while recorder.recording or enhancing or vault_maintenance.RUNNING.locked():
                 time.sleep(10)
             if day_iso not in daily_forced and sync.daily_edited(day_iso):
                 print(f"diario {day_iso}: editado en Obsidian, no se regenera solo", flush=True)
@@ -356,6 +373,7 @@ def daily_worker():
             rec = daily.generate(store, date.fromisoformat(day_iso), io=sync.io())
             if rec and rec.get("obsidian_path"):
                 knowledge.index_file(rec["obsidian_path"])
+                daily.relink_nav(sync.retrack)  # the journals before and after now point to this one
             print(f"diario {day_iso}: {'generado' if rec else 'sin reuniones'}", flush=True)
             hub.emit("daily", {"date": day_iso, "state": "done"})
         except Exception as e:
@@ -383,6 +401,34 @@ def process_day_notes(day):
         except Exception as e:
             traceback.print_exc()
             hub.emit("daynotes", {"date": day, "state": "error", "message": str(e)})
+
+
+def run_maintenance(use_llm=False):
+    """Tidies the vault (see vault_maintenance). Returns the report."""
+    hub.emit("vault_maintenance", {"state": "running"})
+    try:
+        report = vault_maintenance.run(store, sync, lambda m: write_note(m, light=True),
+                                       use_llm=use_llm and llm.available())
+        hub.emit("vault_maintenance", {"state": "done", "report": report})
+        return report
+    except Exception as e:
+        traceback.print_exc()
+        hub.emit("vault_maintenance", {"state": "error", "message": str(e)})
+        raise
+
+
+def maintenance_worker():
+    """Once a day (and once a week with the local model grouping topics) the vault is tidied up, when nothing
+    is being recorded or written. The first run after updating moves a vault with the old flat layout."""
+    time.sleep(45)
+    while True:
+        try:
+            kind = vault_maintenance.due() if config.get().get("vault_maintenance", True) else None
+            if kind and not recorder.recording and not enhancing and not day_notes_busy.locked():
+                run_maintenance(use_llm=kind == "full")
+        except Exception:
+            traceback.print_exc()
+        time.sleep(30 * 60)
 
 
 def day_notes_worker():
@@ -432,8 +478,46 @@ def resume_pending():
             request_daily(d)
 
 
+# What a call that nobody picked up leaves in the transcript: Teams/phone messages, voicemail.
+_UNANSWERED_RE = re.compile(
+    r"no est[aá] disponible|no se encuentra disponible|no puede atender|buz[oó]n de voz|deje (su|un) mensaje"
+    r"|despu[eé]s de la se[nñ]al|fuera de cobertura|apagado o fuera|is not available|isn'?t available|unavailable"
+    r"|leave a message|after the (tone|beep)|voicemail|no ha respondido|did not answer|didn'?t answer", re.I)
+
+
+def unanswered_reason(mid):
+    """Why a just-stopped recording is not a meeting (a call nobody answered, a few seconds with nothing said), or
+    None. Only a recording with nothing else in it: no notes written, no notes generated before (a resumed meeting
+    keeps everything)."""
+    m = store.get_meeting(mid)
+    if not m or (m.get("notes_md") or "").strip() or (m.get("enhanced_md") or "").strip():
+        return None
+    segs = store.segments(mid, "live")
+    words = lambda src: sum(len(x["text"].split()) for x in segs if src in (None, x["source"]))  # noqa: E731
+    them, total = words("them"), words(None)
+    duration = (m.get("end_ts") or time.time()) - m["start_ts"]
+    text = " ".join(x["text"] for x in segs)
+    if duration < 240 and _UNANSWERED_RE.search(text) and total < 80:
+        return "la llamada no se ha contestado"
+    if duration < 45 and total < 40:
+        return "ha durado menos de un minuto y no se ha dicho nada"
+    # A detected call where the other side hardly said a word in three minutes: nobody answered. (Not for a
+    # meeting started by hand: an in-person chat only has the microphone.)
+    if duration < 180 and them < 8 and total < 60 and (m.get("meta") or {}).get("from_call"):
+        return "nadie ha contestado al otro lado"
+    return None
+
+
 def stop_and_enhance(mid):
     recorder.stop()
+    reason = unanswered_reason(mid)
+    if reason:
+        m = store.get_meeting(mid)
+        store.delete_meeting(mid)
+        shutil.rmtree(config.AUDIO_DIR / mid, ignore_errors=True)
+        print(f"grabación {mid} descartada: {reason}", flush=True)
+        hub.emit("meeting_discarded", {"meeting_id": mid, "title": m["title"], "reason": reason})
+        return
     if config.get()["auto_enhance"]:
         run_enhance(mid)
     else:
@@ -480,6 +564,7 @@ def on_auto_start(app_name, title, event):
     ev = event if event and not (title and norm(title) != norm(event["title"])) else None
     try:
         m = create_meeting({"event": ev} if ev else {"title": title or f"Reunión en {app_name}"})
+        store.update_meeting(m["id"], meta={**(m.get("meta") or {}), "from_call": app_name})
         recorder.start(m["id"])
     except Exception:
         traceback.print_exc()
@@ -554,7 +639,22 @@ def create_meeting(body: dict = Body(default={})):
         existing = store.find_by_event(ev["id"])
         if existing:
             return existing
-    return store.create_meeting(body.get("title"), ev)
+    m = store.create_meeting(body.get("title"), ev)
+    meta = dict(m.get("meta") or {})
+    if ev and ev.get("series_id"):  # recurring calendar meeting: groups its history even if the title changes
+        meta["series_id"] = ev["series_id"]
+    if body.get("call"):  # taken from a detected call: a call nobody answers is discarded when it stops
+        meta["from_call"] = str(body["call"])[:40]
+    if meta != (m.get("meta") or {}):
+        m = store.update_meeting(m["id"], meta=meta)
+    return m
+
+
+@app.get("/meetings/{mid}/series")
+def meeting_series(mid: str):
+    """The other meetings of this one's recurring series (same calendar series or same title), newest first."""
+    _check_id(mid)
+    return series.history(store, mid)
 
 
 def _meeting_or_404(mid):
@@ -939,6 +1039,30 @@ def calendar_logout():
 
 
 # ---------- knowledge ----------
+@app.get("/vault/graph")
+def vault_graph(transcripts: bool = False):
+    """Notes and links of the vault for the graph view."""
+    return graph.build(include_transcripts=transcripts)
+
+
+@app.get("/vault/maintenance")
+def maintenance_status():
+    s = vault_maintenance.state()
+    return {"running": vault_maintenance.RUNNING.locked(), "last_run": s.get("last_run"),
+            "last_llm": s.get("last_llm"), "report": s.get("report")}
+
+
+@app.post("/vault/maintenance")
+def maintenance_now(body: dict = Body(default={})):
+    """Tidies the vault now (in the background; the result arrives as a "vault_maintenance" event)."""
+    if vault_maintenance.RUNNING.locked():
+        return {"ok": False, "running": True}
+    if recorder.recording:
+        raise HTTPException(409, "Espera a terminar la grabación")
+    bg(run_maintenance, bool(body.get("llm", True)))
+    return {"ok": True}
+
+
 @app.post("/knowledge/reindex")
 def reindex():
     def run():

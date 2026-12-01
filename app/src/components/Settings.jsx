@@ -1,6 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { api, connectEvents } from '../api.js';
 
+function upkeepLabel(u) {
+  if (u.error) return `⚠ ${u.error}`;
+  if (u.running) return 'Ordenando…';
+  if (!u.last_run) return 'Aún no se ha ordenado';
+  const r = u.report || {};
+  const when = new Date(u.last_run * 1000).toLocaleString('es-ES', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const parts = [r.moved ? `${r.moved} movidas` : null, r.merged?.length ? `${r.merged.length} duplicados unidos` : null,
+    r.removed?.length ? `${r.removed.length} vacías quitadas` : null].filter(Boolean);
+  return `Última vez: ${when}${parts.length ? ` · ${parts.join(' · ')}` : ' · todo en orden'}`;
+}
+
 function Field({ label, hint, children }) {
   return (
     <label className="field">
@@ -62,6 +73,7 @@ export default function Settings({ onClose, onSaved }) {
   const [models, setModels] = useState(null);
   const [catalog, setCatalog] = useState(null); // GET /models: catalog, what is downloaded, recommended
   const [reindex, setReindex] = useState(null);
+  const [upkeep, setUpkeep] = useState(null); // vault clean-up: {running, last_run, report} or {error}
   const [accuracy, setAccuracy] = useState(null);
   const [correctionsText, setCorrectionsText] = useState('');
   const [templates, setTemplates] = useState(null);
@@ -79,8 +91,14 @@ export default function Settings({ onClose, onSaved }) {
     api.get('/calendar/status').then(setCal);
     api.get('/health').then((h) => setModels(h.ollama));
     api.get('/models').then(setCatalog).catch(() => {});
+    api.get('/vault/maintenance').then(setUpkeep).catch(() => {});
     return connectEvents((type, data) => {
       if (type === 'reindex') setReindex(data);
+      if (type === 'vault_maintenance') {
+        if (data.state === 'running') setUpkeep((u) => ({ ...(u || {}), running: true }));
+        else if (data.state === 'error') setUpkeep({ error: data.message });
+        else api.get('/vault/maintenance').then(setUpkeep).catch(() => {});
+      }
       if (type === 'calendar') { setCalBusy(false); api.get('/calendar/status').then(setCal); }
     }, () => {});
   }, []);
@@ -102,6 +120,8 @@ export default function Settings({ onClose, onSaved }) {
       recall_interval_s: Number(s.recall_interval_s),
       keep_audio_days: Number(s.keep_audio_days),
       extra_index_paths: lines(s.extra_index_paths),
+      ignored_topics: lines(s.ignored_topics),
+      ignored_people: lines(s.ignored_people),
       glossary: lines(s.glossary),
       custom_templates: (s.custom_templates || []).filter((t) => t.name?.trim() && t.prompt?.trim()),
       recipes: (s.recipes || []).filter((r) => r.name?.trim() && r.prompt?.trim()),
@@ -337,8 +357,35 @@ export default function Settings({ onClose, onSaved }) {
                 <button className="btn" onClick={() => { setReindex({ done: 0, total: 0 }); api.post('/knowledge/reindex'); }}>Reindexar conocimiento</button>
                 {reindex && <span className="muted">{reindex.state === 'done' ? `${reindex.files} notas indexadas` : reindex.state === 'error' ? reindex.message : `Indexando ${reindex.done}/${reindex.total || '…'}`}</span>}
               </div>
+              <h3>Orden del vault</h3>
+              <label className="check"><input type="checkbox" checked={s.vault_maintenance !== false} onChange={set('vault_maintenance')} /> Ordenar Obsidian cada día</label>
+              <p className="field-hint">
+                Archiva reuniones y transcripciones en año/mes/día y el diario en año/mes, une personas y temas
+                duplicados (los nombres unidos quedan como alias) y actualiza las páginas de reuniones recurrentes.
+                Una vez por semana la IA local agrupa también temas que son lo mismo con otro nombre.
+                Lo que se quita va a la papelera de Obsidian (.trash). Para unir dos notas a mano, añade el nombre de una a
+                los «aliases» de la otra en Obsidian.
+              </p>
+              <div className="grid2">
+                <Field label="Temas que no quieres en el vault (uno por línea)" hint="Nunca tendrán nota y se quitan de las reuniones.">
+                  <textarea rows={3} value={Array.isArray(s.ignored_topics) ? s.ignored_topics.join('\n') : s.ignored_topics || ''}
+                    onChange={set('ignored_topics')} />
+                </Field>
+                <Field label="Nombres que no son personas (uno por línea)" hint="Salas, equipos o palabras mal oídas.">
+                  <textarea rows={3} value={Array.isArray(s.ignored_people) ? s.ignored_people.join('\n') : s.ignored_people || ''}
+                    onChange={set('ignored_people')} />
+                </Field>
+              </div>
+              <div className="row">
+                <button className="btn" disabled={upkeep?.running} onClick={() => {
+                  setUpkeep({ ...(upkeep || {}), running: true });
+                  api.post('/vault/maintenance', { llm: true }).catch((e) => setUpkeep({ error: e.message }));
+                }}>Ordenar ahora</button>
+                {upkeep && <span className="muted">{upkeepLabel(upkeep)}</span>}
+              </div>
               <h3>Avisos en directo</h3>
               <label className="check"><input type="checkbox" checked={s.recall_enabled} onChange={set('recall_enabled')} /> Avisarme si se habla de algo ya tratado</label>
+              <label className="check"><input type="checkbox" checked={s.suggestions_enabled !== false} onChange={set('suggestions_enabled')} /> Sugerirme algo cuando la reunión se atasque en una duda o un debate (pocas veces: solo si importa y no se resuelve sola)</label>
               <div className="grid2">
                 <Field label="Cada cuántos segundos comprobar"><input type="number" value={s.recall_interval_s} onChange={set('recall_interval_s')} /></Field>
                 <Field label="Umbral de similitud (0-1)"><input type="number" step="0.02" value={s.recall_threshold} onChange={set('recall_threshold')} /></Field>

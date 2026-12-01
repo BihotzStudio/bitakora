@@ -8,7 +8,7 @@ import llm
 import obsidian
 from notes import DISCRETION, strip_media
 
-DAILY = "Diario"
+DAILY = obsidian.DAILY
 WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
 SYSTEM = """Escribes el diario de trabajo del usuario: una página que resume su día (reuniones técnicas, sus tareas y sus notas;
@@ -177,7 +177,9 @@ def generate(store, day, io=None):
     md = re.sub(r"(?m)^\s*[-*]\s*$\n?", "", md)  # empty bullets ("Completadas: -")
     md = re.sub(r"(?m)^\*\*Completadas:?\*\*:?\s*\n(?=\s*(\*\*|$|##))", "", md)  # heading left with nothing under it
     md = re.sub(r"\s*\((añadida|pendiente \(añadida) hoy\)\)?", "", md)
-    path = write_obsidian(day, md, meetings, io, has_day_notes=bool(dn))
+    prev_rec = store.get_daily(day.isoformat())
+    path = write_obsidian(day, md, meetings, io, has_day_notes=bool(dn),
+                          old_path=(prev_rec or {}).get("obsidian_path"))
     store.save_daily(day.isoformat(), md, [m["id"] for m in meetings], path)
     return store.get_daily(day.isoformat())
 
@@ -195,23 +197,97 @@ def parse_daily(text):
     return body.split(f"\n{_LINKS_HEADER}", 1)[0].strip()
 
 
-def write_obsidian(day, md, meetings, io=None, has_day_notes=False):
+def write_obsidian(day, md, meetings, io=None, has_day_notes=False, old_path=None):
+    """Diario/<año>/<mes>/<día>.md. A copy at an older location (before the year/month folders) is removed."""
     io = io or obsidian.PlainIO()
-    v = obsidian.vault()
-    (v / DAILY).mkdir(exist_ok=True)
-    path = v / DAILY / f"{day.isoformat()}.md"
-    links = [f"- [[Notas del día/{day.isoformat()}|Notas del día y TODO]]"] if has_day_notes else []
+    path = obsidian.daily_path(day)
+    links = [f"- {obsidian.wikilink(obsidian.daynote_path(day), 'Notas del día y TODO')}"] if has_day_notes else []
     for m in meetings:
         if m.get("obsidian_path"):
-            stem = Path(m["obsidian_path"]).stem
-            links.append(f"- [[{obsidian.MEETINGS}/{stem}|{datetime.fromtimestamp(m['start_ts']):%H:%M} · {m['title']}]]")
-    prev, nxt = day - timedelta(days=1), day + timedelta(days=1)
+            label = f"{datetime.fromtimestamp(m['start_ts']):%H:%M} · {m['title']}"
+            links.append(f"- {obsidian.wikilink(m['obsidian_path'], label)}")
+    prev, nxt = neighbours(day)
+    nav = nav_line(prev, nxt)
     text = (f"---\ntype: diario\nfecha: {day.isoformat()}\nreuniones: {len(meetings)}\ntags: [diario]\n---\n"
-            f"# Diario · {day.strftime('%d/%m/%Y')}\n\n"
-            f"[[{DAILY}/{prev.isoformat()}|← {prev.strftime('%d/%m')}]] · [[{DAILY}/{nxt.isoformat()}|{nxt.strftime('%d/%m')} →]]\n\n"
+            f"# Diario · {day.strftime('%d/%m/%Y')}\n\n{nav}\n\n"
             f"{md.strip()}\n\n{_LINKS_HEADER}\n" + "\n".join(links) + "\n")
     io.write(path, text, "daily", day.isoformat())
+    if old_path and Path(old_path) != path and Path(old_path).exists():
+        io.remove(old_path)
     return str(path)
+
+
+_JOURNAL = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# The ← → line under the title (also the old one, which pointed to the calendar days around).
+_NAV = re.compile(r"^(\[\[Diario/[^\]]+\]\])?( · )?(\[\[Diario/[^\]]+\]\])?$")
+
+
+def journal_days():
+    root = obsidian.vault() / DAILY
+    return sorted({Date.fromisoformat(p.stem) for p in root.rglob("*.md") if _JOURNAL.match(p.stem)}) \
+        if root.is_dir() else []
+
+
+def neighbours(day, days=None):
+    """The journals written before and after `day` (weekends and days without meetings have none)."""
+    days = days if days is not None else journal_days()
+    before = [d for d in days if d < day]
+    after = [d for d in days if d > day]
+    return (before[-1] if before else None), (after[0] if after else None)
+
+
+def nav_line(prev, nxt):
+    parts = []
+    if prev:
+        parts.append(obsidian.wikilink(obsidian.daily_path(prev), "← " + prev.strftime("%d/%m")))
+    if nxt:
+        parts.append(obsidian.wikilink(obsidian.daily_path(nxt), nxt.strftime("%d/%m") + " →"))
+    return " · ".join(parts)
+
+
+def relink_nav(retrack=None):
+    """Points every journal's ← → line to the journals before and after it (a new journal changes its neighbours').
+    Only that line is touched; retrack(path, text) keeps the sync from taking it for an edit. Returns files changed."""
+    days = journal_days()
+    changed = 0
+    for d in days:
+        path = obsidian.daily_path(d)
+        if not path.exists():
+            continue
+        try:
+            text = path.read_text("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        lines = text.split("\n")
+        title = next((i for i, l in enumerate(lines) if l.startswith("# Diario")), None)
+        if title is None:
+            continue
+        i = title + 1
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+        nav = nav_line(*neighbours(d, days))
+        first = lines[i].strip() if i < len(lines) else ""
+        if first.startswith("[[") and "Diario/" in first and not (first.startswith("[[Diario/") and _NAV.match(first)):
+            continue  # a line of journal links in another shape: left as it is
+        has_nav = first.startswith("[[Diario/")
+        if not has_nav:
+            # The first journal of a vault was written with no neighbours, so without a ← → line: add it under
+            # the title (one blank line around it), leaving the journal's content as it is.
+            if not nav:
+                continue
+            lines[title + 1:i] = ["", nav, ""]
+        elif lines[i] == nav:
+            continue
+        elif nav:
+            lines[i] = nav
+        else:
+            del lines[i]
+        new = "\n".join(lines)
+        path.write_text(new, "utf-8")
+        if retrack:
+            retrack(path, new)
+        changed += 1
+    return changed
 
 
 def parse_day(s):
