@@ -8,6 +8,7 @@ const NAV = [
   { view: 'meetings', label: 'Reuniones', icon: 'doc' },
   { view: 'chat', label: 'Chat', icon: 'chat' },
   { view: 'daily', label: 'Diario', icon: 'book' },
+  { view: 'graph', label: 'Grafo', icon: 'graph' },
 ];
 
 /** Granola-style sidebar: a few destinations; the notes list lives on the Home page. */

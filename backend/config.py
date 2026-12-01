@@ -20,6 +20,9 @@ DEFAULTS = {
     # Obsidian
     "vault_path": str(hardware.documents_dir() / "Bitakora"),  # a plain folder; open it in Obsidian as a vault
     "extra_index_paths": [],  # other vaults/folders indexed read-only for recall
+    "vault_maintenance": True,  # tidy the vault daily: dated folders, merge duplicate people/topics, recurring pages
+    "ignored_topics": [],  # names that never get a topic note (removed by the clean-up too)
+    "ignored_people": [],  # names that never get a person note (rooms, teams, mis-heard words)
     "user_name": "Yo",
     "setup_done": False,  # the first-run setup (models, folder, name) has finished
     # Transcription
@@ -51,6 +54,7 @@ DEFAULTS = {
     "auto_stop_silence_s": 180,  # stop after this long with nobody speaking (only once someone has spoken)
     "auto_enhance": True,
     "recall_enabled": True,
+    "suggestions_enabled": True,  # suggest something when the meeting gets stuck on a doubt or debate (rarely)
     "recall_interval_s": 45,
     "recall_threshold": 0.58,
     "stop_on_sleep": True,  # stop transcribing when the computer goes to sleep

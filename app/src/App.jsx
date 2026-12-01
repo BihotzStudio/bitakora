@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, connectEvents, desktop } from './api.js';
 import Sidebar from './components/Sidebar.jsx';
 import MeetingView from './components/MeetingView.jsx';
-import Toasts from './components/Toasts.jsx';
+import Notifications from './components/Notifications.jsx';
 import Settings from './components/Settings.jsx';
 import HomeView from './components/HomeView.jsx';
 import Icon from './components/Icon.jsx';
@@ -10,6 +10,20 @@ import ChatPanel from './components/ChatPanel.jsx';
 import DailyView from './components/DailyView.jsx';
 import DayNotesView from './components/DayNotesView.jsx';
 import MeetingsArchiveView from './components/MeetingsArchiveView.jsx';
+import GraphView from './components/GraphView.jsx';
+
+const NOTES_KEY = 'bitakora.notifications';
+const URGENT = new Set(['detected', 'starting', 'ended', 'recall', 'suggestion', 'error']);
+// Calls and events are only worth acting on for a while; the rest is kept for a few days.
+const MAX_AGE = { detected: 2 * 3600, starting: 2 * 3600, ended: 12 * 3600 };
+
+function loadNotes() {
+  try {
+    const now = Date.now() / 1000;
+    const items = JSON.parse(localStorage.getItem(NOTES_KEY) || '[]');
+    return items.filter((n) => now - n.ts < (MAX_AGE[n.kind] || 3 * 86400) && n.kind !== 'update');
+  } catch { return []; }
+}
 
 function notify(title, body, onClick) {
   if (!('Notification' in window)) return;
@@ -26,7 +40,7 @@ export default function App() {
   const [rec, setRec] = useState({ id: null, state: null, since: null });
   const [levels, setLevels] = useState({ me: 0, them: 0 });
   const [enhance, setEnhance] = useState({});
-  const [toasts, setToasts] = useState([]);
+  const [toasts, setToasts] = useState(loadNotes); // the notification centre (the bell)
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [view, setView] = useState('home'); // 'home' | 'meeting' | 'daily' | 'chat'
@@ -35,7 +49,8 @@ export default function App() {
   const [transcriptsKey, setTranscriptsKey] = useState(0);
   const [searchSignal, setSearchSignal] = useState(0);
   const [pendingQuestion, setPendingQuestion] = useState(null);
-  const [calendarConnected, setCalendarConnected] = useState(false);
+  const [calStatus, setCalStatus] = useState(null); // provider, account, last_sync, error, expired
+  const calendarConnected = !!calStatus?.provider;
   // Navigation history for the "Atrás" button (Alt+← and the mouse back button too).
   const [history, setHistory] = useState([]);
   const locRef = useRef({ view: 'home', id: null });
@@ -72,14 +87,17 @@ export default function App() {
   const [transcriber, setTranscriber] = useState(null);
   const selectedRef = useRef(null);
   selectedRef.current = selectedId;
+  const meetingsRef = useRef([]);
+  meetingsRef.current = meetings;
   const speakingRef = useRef(null); // who Teams last showed as speaking
   const [backendError, setBackendError] = useState(null);
   useEffect(() => window.desktop?.onBackendDown?.(setBackendError), []);
   useEffect(() => { if (online) setBackendError(null); }, [online]);
 
   const loadMeetings = useCallback(() => api.get('/meetings').then(setMeetings).catch(() => {}), []);
+  const loadCalStatus = useCallback(() => api.get('/calendar/status').then(setCalStatus).catch(() => {}), []);
   const loadEvents = useCallback((refresh = false) =>
-    api.get(`/calendar/events${refresh ? '?refresh=true' : ''}`).then(setEvents).catch(() => {}), []);
+    api.get(`/calendar/events${refresh ? '?refresh=true' : ''}`).then(setEvents).catch(() => {}).then(loadCalStatus), [loadCalStatus]);
   const loadCurrent = useCallback((id) => {
     if (!id) return setCurrent(null);
     api.get(`/meetings/${id}`).then((m) => { if (selectedRef.current === id) setCurrent(m); }).catch(() => setCurrent(null));
@@ -87,8 +105,22 @@ export default function App() {
 
   useEffect(() => { loadCurrent(selectedId); }, [selectedId, loadCurrent]);
 
-  const pushToast = useCallback((t) => setToasts((ts) => [...ts.filter((x) => x.key !== t.key), { ...t, id: Math.random() }]), []);
+  // A notification with the same key replaces the previous one (a download's progress, the same call detected…).
+  // quiet: an update of the same thing (a download's %) doesn't count as new again.
+  const pushToast = useCallback((t) => setToasts((ts) => {
+    const prev = ts.find((x) => x.key === t.key);
+    const read = !!(t.quiet && prev?.read);
+    return [
+      { ...t, id: Math.random(), ts: Date.now() / 1000, read, urgent: URGENT.has(t.type === 'recall' ? 'recall' : t.kind) },
+      ...ts.filter((x) => x.key !== t.key),
+    ].slice(0, 60);
+  }), []);
   const dropToast = useCallback((id) => setToasts((ts) => ts.filter((t) => t.id !== id)), []);
+  const dropKey = useCallback((key) => setToasts((ts) => ts.filter((t) => t.key !== key)), []);
+  const markRead = useCallback(() => setToasts((ts) => (ts.some((t) => !t.read) ? ts.map((t) => ({ ...t, read: true })) : ts)), []);
+  useEffect(() => {
+    try { localStorage.setItem(NOTES_KEY, JSON.stringify(toasts)); } catch { /* private mode, full storage */ }
+  }, [toasts]);
 
   const createMeeting = useCallback(async (body = {}) => {
     const m = await api.post('/meetings', body);
@@ -110,22 +142,22 @@ export default function App() {
     // name than the event (a 1:1 right after a meeting, "Ana García") is a new meeting, not the event's.
     const norm = (s) => (s || '').trim().toLowerCase();
     const ev = event && !(app && title && norm(title) !== norm(event.title)) ? event : null;
-    const m = await createMeeting(ev ? { event: ev } : { title: title || (app ? `Reunión en ${app}` : 'Nueva reunión') });
+    const m = await createMeeting({ ...(ev ? { event: ev } : { title: title || (app ? `Reunión en ${app}` : 'Nueva reunión') }), ...(app ? { call: app } : {}) });
     await startRecording(m.id);
   }, [createMeeting, startRecording]);
 
   // A new version downloaded in the background (installer builds): offer to restart now.
   useEffect(() => {
-    const show = (version) => version && pushToast({ key: 'update', kind: 'update', version, sticky: true });
+    const show = (version) => version && pushToast({ key: 'update', kind: 'update', version });
     window.desktop?.updateState?.().then(show);
     return window.desktop?.onUpdateReady?.(show);
   }, [pushToast]);
 
   // "Transcribir" on the floating button: same as taking notes from the "Reunión detectada" toast.
   useEffect(() => window.desktop?.onTakeNotes?.((call) => {
-    setToasts((ts) => ts.filter((t) => t.key !== 'detected'));
+    dropKey('detected');
     takeNotes(call);
-  }), [takeNotes]);
+  }), [takeNotes, dropKey]);
 
   const onEvent = useCallback((type, data) => {
     switch (type) {
@@ -140,6 +172,7 @@ export default function App() {
           since: data.state === 'recording' ? Date.now() / 1000 : r.since,
         }));
         if (data.state !== 'finishing') loadMeetings();
+        if (data.state === 'recording') dropKey('detected'); // the detected call is being transcribed
         if (data.meeting_id === selectedRef.current) loadCurrent(data.meeting_id);
         break;
       case 'levels':
@@ -184,6 +217,20 @@ export default function App() {
         pushToast({ key: `recall-${data.ref}`, type: 'recall', ...data });
         if (document.hidden) notify(data.kind === 'doc' ? 'Ya está documentado' : 'Ya se habló de esto', data.message);
         break;
+      case 'suggestion':
+        pushToast({ key: `sug-${data.meeting_id}-${data.doubt}`, kind: 'suggestion', ...data });
+        if (document.hidden) notify(data.tipo === 'debate' ? 'Sugerencia para el debate' : 'Sugerencia', data.message);
+        break;
+      case 'meeting_discarded':
+        // A call nobody answered: the backend didn't keep it.
+        dropKey(`auto-${data.meeting_id}`);
+        dropKey(`ended-${data.meeting_id}`);
+        if (selectedRef.current === data.meeting_id) { setSelectedId(null); setView('home'); }
+        setHistory((h) => h.filter((e) => !(e.view === 'meeting' && e.id === data.meeting_id)));
+        loadMeetings();
+        pushToast({ key: `disc-${data.meeting_id}`, kind: 'discarded', title: `No se ha guardado «${data.title}»`,
+          body: `La grabación se ha descartado porque ${data.reason}.` });
+        break;
       case 'transcript_corrected':
         setTranscriptsKey((k) => k + 1);
         if (data.meeting_id === selectedRef.current) loadCurrent(data.meeting_id);
@@ -219,7 +266,7 @@ export default function App() {
       case 'model_download':
         // A model chosen in Ajustes (or missing) is being downloaded: one toast per model, updated in place.
         if (data.state === 'downloading') {
-          pushToast({ key: `model-${data.model}`, kind: 'info', sticky: true, title: `Descargando ${data.model}`,
+          pushToast({ key: `model-${data.model}`, kind: 'info', quiet: (data.pct || 0) > 0, title: `Descargando ${data.model}`,
             body: `${data.pct || 0}% · Lo que use este modelo esperará a que termine.` });
         } else if (data.state === 'done') {
           pushToast({ key: `model-${data.model}`, kind: 'info', title: `${data.model} listo`, body: 'Modelo descargado.' });
@@ -228,32 +275,33 @@ export default function App() {
         }
         break;
       case 'meeting_ended':
-        pushToast({ key: `ended-${data.meeting_id}`, kind: 'ended', meeting_id: data.meeting_id, reason: data.reason, sticky: true });
+        pushToast({ key: `ended-${data.meeting_id}`, kind: 'ended', meeting_id: data.meeting_id, reason: data.reason,
+          title: meetingsRef.current.find((m) => m.id === data.meeting_id)?.title });
         notify('Reunión terminada', `He dejado de transcribir: ${data.reason}. Estoy escribiendo las notas.`);
         break;
       case 'meeting_detected':
-        pushToast({ key: 'detected', kind: 'detected', ...data, sticky: true });
+        pushToast({ key: 'detected', kind: 'detected', ...data });
         notify(`Reunión detectada · ${data.app}`, data.event ? data.event.title : 'Pulsa para empezar a tomar notas', () => {});
         break;
       case 'meeting_autostarted':
-        setToasts((ts) => ts.filter((t) => t.key !== 'detected'));
+        dropKey('detected');
         loadMeetings();
         go('meeting', data.meeting_id);
-        pushToast({ key: `auto-${data.meeting_id}`, kind: 'info', title: 'Transcribiendo', body: `Reunión detectada en ${data.app}: he empezado a tomar notas.` });
+        pushToast({ key: `auto-${data.meeting_id}`, kind: 'info', meeting_id: data.meeting_id, title: 'Transcribiendo', body: `Reunión detectada en ${data.app}: he empezado a tomar notas.` });
         notify(`Transcribiendo · ${data.app}`, data.title);
         break;
       case 'event_starting':
-        pushToast({ key: `ev-${data.event.id}`, kind: 'starting', event: data.event, sticky: true });
+        pushToast({ key: `ev-${data.event.id}`, kind: 'starting', event: data.event });
         notify('Tu reunión empieza en 1 minuto', data.event.title);
         break;
       case 'calendar':
-        if (data.state === 'ok') { loadEvents(true); setCalendarConnected(true); }
+        if (data.state === 'ok') loadEvents(true);
         else pushToast({ key: 'cal', kind: 'error', title: 'Calendario', body: data.message });
         break;
       default:
         break;
     }
-  }, [loadMeetings, loadCurrent, loadEvents, pushToast, go]);
+  }, [loadMeetings, loadCurrent, loadEvents, pushToast, dropKey, go]);
 
   useEffect(() => connectEvents(onEvent, setOnline), [onEvent]);
 
@@ -262,10 +310,13 @@ export default function App() {
     loadMeetings();
     loadEvents();
     api.get('/settings').then(setSettings).catch(() => {});
-    api.get('/calendar/status').then((s) => setCalendarConnected(!!s.provider)).catch(() => {});
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-    const t = setInterval(() => loadEvents(), 5 * 60 * 1000);
-    return () => clearInterval(t);
+    // The backend refreshes the calendar in the background; this picks up its latest copy. Coming back to the
+    // window also asks for it, so a meeting moved in Outlook shows up without waiting.
+    const t = setInterval(() => loadEvents(), 60 * 1000);
+    const onFocus = () => loadEvents();
+    window.addEventListener('focus', onFocus);
+    return () => { clearInterval(t); window.removeEventListener('focus', onFocus); };
   }, [online, loadMeetings, loadEvents]);
 
   const patchCurrent = useCallback(async (id, patch) => {
@@ -339,6 +390,7 @@ export default function App() {
       onCorrectSegment={(seg, text) => correctSegment(seg, text).then(() => loadCurrent(current.id))}
       onReload={() => loadCurrent(current.id)}
       onAddTodos={(items) => addTodos(current, items)}
+      onOpenMeeting={openMeeting}
     />
   );
 
@@ -367,6 +419,17 @@ export default function App() {
           <button className="btn-new-note" onClick={() => createMeeting()}>
             <Icon name="plus" size={14} /> Nueva nota
           </button>
+          <Notifications
+            items={toasts}
+            meetings={meetings}
+            onOpen={markRead}
+            onClear={() => setToasts([])}
+            onDismiss={dropToast}
+            onTakeNotes={(t) => { dropToast(t.id); takeNotes(t); }}
+            onIgnoreDetection={(t) => { dropToast(t.id); api.post('/detector/dismiss', { minutes: 30 }); }}
+            onOpenMeeting={openMeeting}
+            onResume={(id) => { openMeeting(id); startRecording(id); }}
+          />
         </div>
         {view === 'home' || (view === 'meeting' && !current) ? (
           <HomeView
@@ -374,6 +437,8 @@ export default function App() {
             meetings={meetings}
             events={events}
             calendarConnected={calendarConnected}
+            calStatus={calStatus}
+            onRefreshCalendar={() => loadEvents(true)}
             recordingId={rec.id}
             enhancing={enhance}
             searchSignal={searchSignal}
@@ -393,6 +458,8 @@ export default function App() {
           // The history shows the same editable meeting view as opening a meeting.
           <MeetingsArchiveView refreshKey={transcriptsKey} selectedId={selectedId}
             onSelect={(id) => setSelectedId(id)} renderMeeting={(focus) => meetingEditor(focus)} />
+        ) : view === 'graph' ? (
+          <GraphView meetings={meetings} onOpenMeeting={openMeeting} />
         ) : view === 'chat' ? null : meetingEditor()}
         {/* The Chat page stays mounted (hidden) so the conversation survives navigating away. */}
         <div className="chat-page" hidden={view !== 'chat'}>
@@ -400,15 +467,6 @@ export default function App() {
             pendingQuestion={pendingQuestion} onConsumed={() => setPendingQuestion(null)} />
         </div>
       </main>
-      <Toasts
-        toasts={toasts}
-        meetings={meetings}
-        onDismiss={dropToast}
-        onTakeNotes={(t) => { dropToast(t.id); takeNotes(t); }}
-        onIgnoreDetection={(t) => { dropToast(t.id); api.post('/detector/dismiss', { minutes: 30 }); }}
-        onOpenMeeting={openMeeting}
-        onResume={(id) => { openMeeting(id); startRecording(id); }}
-      />
       {chatOpen && (view === 'meeting' || view === 'meetings') && (
         <ChatPanel
           meeting={current}

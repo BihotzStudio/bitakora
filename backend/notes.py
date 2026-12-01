@@ -88,7 +88,14 @@ META_SYSTEM = """Analizas reuniones y devuelves SOLO un objeto JSON válido con 
   "decisiones": ["decisiones tomadas"],
   "terminos": ["términos técnicos y nombres propios que aparecen: tecnologías, librerías, servicios, productos, componentes internos, clientes"]
 }
-Los temas deben ser entidades técnicas estables y reutilizables entre reuniones (sistemas, componentes, integraciones, proyectos, clientes), no frases genéricas. Máximo 6 temas.
+Los temas deben ser entidades técnicas estables y reutilizables entre reuniones (sistemas, productos, integraciones, proyectos,
+clientes, prácticas del equipo), con un nombre corto (1-4 palabras). Máximo 4 temas, solo los centrales de la reunión.
+NO son temas: una PR o tarea concreta ("PR de Alfonso"), un estado ("Despliegues inminentes"), una persona, un detalle de
+código ("useEffect", "Endpoint"), una frase. Prefiere el tema general que ya existe ("Tests", no "Tests de Browser";
+"Sentry", no "Pull requests en Sentry"): el matiz va en "contexto".
+Si se te da una lista de "Temas existentes", reutiliza el nombre EXACTO del tema existente que corresponda en vez de crear una variante:
+nada de siglas con su expansión ("CLS (Cumulative Layout Shift)" → "CLS"), plurales, mayúsculas distintas ni combinaciones
+("CLS e INP en Stores" → "CLS" y, si hace falta, "INP" aparte). Un tema = una entidad; el matiz va en "contexto".
 Escribe los términos técnicos con su grafía correcta en inglés (p. ej. "Next.js", "GraphQL", "Supabase").
 No inventes información.
 """ + DISCRETION
@@ -199,6 +206,15 @@ def notes_system(template_id=None, sources=None):
             .replace("{sources}", SOURCES_RULE if sources else ""))
 
 
+def existing_topics_line(limit=250):
+    """The vault's topic notes, so the model reuses their names instead of creating near-duplicates."""
+    try:
+        topics = [stem for stem, _ in obsidian.notes_in(obsidian.TOPICS)]
+    except Exception:
+        topics = []
+    return f"Temas existentes: {', '.join(topics[-limit:])}\n" if topics else ""
+
+
 def enhance(meeting, segments, on_status, on_delta):
     s = config.get()
     me = s["user_name"] or "Yo"
@@ -230,7 +246,7 @@ def enhance(meeting, segments, on_status, on_delta):
     try:
         meta = llm.chat([
             {"role": "system", "content": META_SYSTEM},
-            {"role": "user", "content": f"{context}\n\n## Notas\n{strip_sources(enhanced)}"},
+            {"role": "user", "content": f"{context}\n{existing_topics_line()}\n## Notas\n{strip_sources(enhanced)}"},
         ], json_mode=True, num_ctx=16384)
     except Exception:
         # The notes took minutes to write: a failed metadata step must not throw them away.
@@ -277,9 +293,9 @@ def clean_meta(meta):
             "terminos": _strings(meta.get("terminos"))}
 
 
-def save_to_obsidian(meeting, enhanced, meta, transcript, io=None):
+def save_to_obsidian(meeting, enhanced, meta, transcript, io=None, series=None):
     # The [mm:ss] source marks link to the transcript inside the app; in Obsidian they would only be noise.
-    return obsidian.write_meeting(meeting, strip_sources(enhanced), meta, transcript, io)
+    return obsidian.write_meeting(meeting, strip_sources(enhanced), meta, transcript, io, series=series)
 
 
 FOLLOWUP_SYSTEM = """Redactas el correo de seguimiento que el usuario enviará a los asistentes después de una reunión de trabajo.

@@ -13,8 +13,11 @@ const RECENT_DAYS = 14;
 const dayKey = (ts) => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
 
 /** Upcoming calendar events grouped by day, like Granola's "Coming up" card. */
-function ComingUp({ events, onOpenEvent, calendarConnected, onSettings, showBriefs }) {
+function ComingUp({ events, onOpenEvent, calendarConnected, calStatus, onRefresh, onSettings, showBriefs }) {
   const [page, setPage] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => { setRefreshing(true); try { await onRefresh?.(); } finally { setRefreshing(false); } };
+  const synced = calStatus?.last_sync ? time(calStatus.last_sync) : null;
   const [expanded, setExpanded] = useState({});
   // ✦ on an event: a brief from previous meetings with the same people or the same recurring meeting.
   const [briefs, setBriefs] = useState({});
@@ -46,6 +49,12 @@ function ComingUp({ events, onOpenEvent, calendarConnected, onSettings, showBrie
       <div className="coming-head">
         <h1>Próximamente</h1>
         <div className="coming-nav">
+          {calendarConnected && (
+            <button className={`icon cal-sync${refreshing ? ' spinning' : ''}${calStatus?.error ? ' warn' : ''}`} onClick={refresh}
+              title={`${synced ? `Calendario actualizado a las ${synced}` : 'Calendario sin actualizar'}${calStatus?.error ? ` · ${calStatus.error}` : ''} · Pulsa para actualizar ahora`}>
+              ↻
+            </button>
+          )}
           <button className="icon" disabled={page === 0} onClick={() => setPage((p) => p - 1)}><Icon name="left" /></button>
           <button className="icon" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}><Icon name="right" /></button>
         </div>
@@ -55,6 +64,13 @@ function ComingUp({ events, onOpenEvent, calendarConnected, onSettings, showBrie
           <div className="coming-empty">
             Conecta tu calendario de Outlook para ver aquí tus próximas reuniones.
             <button className="btn" onClick={onSettings}>Abrir ajustes</button>
+          </div>
+        )}
+        {calendarConnected && calStatus?.error && (
+          <div className="cal-error">
+            ⚠ No se ha podido actualizar el calendario ({calStatus.error}).
+            {synced ? ` Ves la copia de las ${synced}; se reintenta solo.` : ' Se reintenta solo.'}
+            {calStatus.expired && <button className="btn" onClick={onSettings}>Reconectar</button>}
           </div>
         )}
         {calendarConnected && !days.length && <div className="coming-empty">No tienes más reuniones esta semana.</div>}
@@ -118,7 +134,7 @@ function subtitle(m, recordingId, enhancing) {
 }
 
 export default function HomeView({
-  online, meetings, events, calendarConnected, recordingId, enhancing, searchSignal,
+  online, meetings, events, calendarConnected, calStatus, onRefreshCalendar, recordingId, enhancing, searchSignal,
   onOpen, onOpenEvent, onAsk, onSettings, onShowAll, showBriefs = true, backendError = null,
 }) {
   const [query, setQuery] = useState('');
@@ -152,7 +168,8 @@ export default function HomeView({
     <div className="home">
       <div className="home-scroll">
         <div className="home-col">
-          <ComingUp events={events} onOpenEvent={onOpenEvent} calendarConnected={calendarConnected} onSettings={onSettings}
+          <ComingUp events={events} onOpenEvent={onOpenEvent} calendarConnected={calendarConnected} calStatus={calStatus}
+            onRefresh={onRefreshCalendar} onSettings={onSettings}
             showBriefs={showBriefs} />
 
           {showSearch && (

@@ -22,8 +22,24 @@ tener errores de transcripción). Decide si en el TRAMO FINAL hay una duda técn
 - se discute qué opción tomar (dos posturas, "¿y si mejor…?", "yo creo que no…").
 NO cuentan: preguntas de coordinación o retóricas ("¿vale?", "¿no?", "¿me oís?", "¿dónde estamos?", "¿quién comparte?"),
 contar avances o estado, repasar tareas, ni dudas que se responden ahí mismo en la conversación.
-Responde SOLO con JSON: {"hay_duda": true|false, "pregunta": "la duda como una pregunta autocontenida y concreta, con
-los nombres de sistemas y términos técnicos (vacío si no hay)"}"""
+Responde SOLO con JSON: {"hay_duda": true|false, "tipo": "duda"|"debate",
+"pregunta": "la duda o el punto de debate como una pregunta autocontenida y concreta, con los nombres de sistemas y
+términos técnicos (vacío si no hay)",
+"atascados": true si dan vueltas sin llegar a nada (repiten argumentos, nadie sabe la respuesta, "no sé, habría que
+mirarlo"), false si avanzan,
+"importancia": 1-5 (5 = bloquea una decisión o un trabajo del equipo; 1 = curiosidad o detalle menor)}"""
+
+SUGGEST_SYSTEM = """Ayudas en directo en una reunión técnica de un equipo de desarrollo web. Se ha atascado una duda o un
+debate. Recibes la duda, el final de la conversación y, a veces, fragmentos de notas anteriores del usuario relacionados
+(no la resuelven, pero pueden dar contexto).
+Aporta SOLO algo concreto que desbloquee: un criterio para decidir, la opción que encaja mejor y por qué, un dato
+técnico que falta, un riesgo que nadie ha mencionado o la pregunta exacta que habría que hacer y a quién.
+NO repitas lo que ya han dicho, no resumas la conversación, no des consejos genéricos ("documentadlo", "hablad con el
+equipo", "hay que analizarlo"), no inventes datos del proyecto que no estén en el texto.
+Si no tienes nada concreto y útil que añadir, no sugieras: es mejor callar que molestar.
+Responde SOLO con JSON: {"sugerir": true|false, "mensaje": "1-2 frases directas", "puntos": ["hasta 3 viñetas
+muy cortas, opcional"], "fuentes": [números de los fragmentos que has usado]}
+Términos técnicos en inglés."""
 
 ANSWER_SYSTEM = """Durante una reunión ha surgido una duda. Recibes la duda y fragmentos numerados de notas anteriores del
 usuario (de REUNIONES pasadas o de DOCUMENTACIÓN). Decide si alguno YA RESPONDE esa duda de forma concreta y cerrada: una
@@ -63,14 +79,52 @@ def _quoted_in(quote, source):
 
 
 def find_doubt(text, model):
-    """The open question or debate at the end of `text`, as a self-contained question; None if there is none.
-    Most of a meeting just continues earlier topics, which is not worth an alert."""
+    """The open question or debate at the end of `text`: {"pregunta", "tipo", "atascados", "importancia"}; None if
+    there is none. Most of a meeting just continues earlier topics, which is not worth an alert."""
     res = llm.chat([
         {"role": "system", "content": DOUBT_SYSTEM},
         {"role": "user", "content": text[-2500:]},
-    ], model=model, json_mode=True, num_ctx=4096, temperature=0.1, timeout=120, max_tokens=200)
+    ], model=model, json_mode=True, num_ctx=4096, temperature=0.1, timeout=120, max_tokens=250)
     q = (res.get("pregunta") or "").strip()
-    return q if res.get("hay_duda") is True and len(q.split()) >= 4 else None
+    if res.get("hay_duda") is not True or len(q.split()) < 4:
+        return None
+    try:
+        importance = max(1, min(5, int(res.get("importancia") or 0)))
+    except (TypeError, ValueError):
+        importance = 1
+    return {"pregunta": q, "tipo": "debate" if res.get("tipo") == "debate" else "duda",
+            "atascados": res.get("atascados") is True, "importancia": importance}
+
+
+GENERIC_RE = re.compile(r"\b(document(ad|ar)lo|hablad(lo)? con|analizar(lo)? (con calma|bien)|consultar con el equipo"
+                        r"|revisar(lo)? m[aá]s adelante|depende del caso|evaluar (las )?opciones)\b", re.I)
+
+
+def suggest(doubt, text, hits, model):
+    """{"message", "points", "sources"} with something concrete for a stuck doubt or debate, or None when the
+    model has nothing worth interrupting for."""
+    ctx = "\n\n".join(f"[{i + 1}] «{h['title']}» ({h['date']}):\n{h['text'][:700]}" for i, h in enumerate(hits))
+    prompt = (f"## {doubt['tipo'].capitalize()}\n{doubt['pregunta']}\n\n## Final de la conversación\n{text[-1800:]}"
+              + (f"\n\n## Notas anteriores relacionadas\n{ctx}" if ctx else ""))
+    res = llm.chat([
+        {"role": "system", "content": SUGGEST_SYSTEM},
+        {"role": "user", "content": prompt},
+    ], model=model, json_mode=True, num_ctx=6144, temperature=0.2, timeout=120, max_tokens=350)
+    message = (res.get("mensaje") or "").strip()
+    if res.get("sugerir") is not True or len(message.split()) < 6:
+        return None
+    if GENERIC_RE.search(message) and len(message.split()) < 25:  # "habría que analizarlo" is not a suggestion
+        return None
+    points = [str(x).strip() for x in res.get("puntos") or [] if str(x).strip()][:3]
+    used = []
+    for n in res.get("fuentes") or []:
+        try:
+            h = hits[int(n) - 1]
+        except (TypeError, ValueError, IndexError):
+            continue
+        if h["ref"] not in {u["ref"] for u in used}:
+            used.append({"ref": h["ref"], "title": h["title"]})
+    return {"message": message, "points": points, "sources": used}
 
 
 def answer_from_notes(question, hits, model):
@@ -97,26 +151,40 @@ def answer_from_notes(question, hits, model):
 
 
 def check_recall(text, recent, knowledge, exclude, s):
-    """Live recall: (hit, message, question) when the last minute raises a doubt or debate that an earlier note
-    already settles; None otherwise. `text` is the last ~2.5 min, `recent` the last ~1.5 min."""
+    """Live recall: {"doubt", "hits", "found": (hit, message) or None} when the last minute raises a doubt or debate
+    (found: an earlier note already settles it); None when there is no doubt. `text` is the last ~2.5 min, `recent`
+    the last ~1.5 min."""
     if not DOUBT_RE.search(recent):
         return None
-    question = find_doubt(text, s["fast_llm_model"])
-    if not question:
+    doubt = find_doubt(text, s["fast_llm_model"])
+    if not doubt:
         return None
+    question = doubt["pregunta"]
     # Search with the question, not the whole talk: we want the answer, not just the same topic.
     # Transcripts are indexed for the chat, but recall points to notes and docs (what was concluded);
     # journals restate meetings, so point to the meeting itself.
     hits = [h for h in knowledge.search(question, k=8, exclude_refs=exclude)
             if h["score"] >= s["recall_threshold"] and f"\\{obsidian.TRANSCRIPTS}\\" not in h["ref"]
             and "\\Diario\\" not in h["ref"]][:4]
-    if not hits:
-        return None
     meetings_dir = str(Path(obsidian.vault() / obsidian.MEETINGS))
     for h in hits:
         h["kind"] = "meeting" if h["ref"].startswith(meetings_dir) else "doc"
-    found = answer_from_notes(question, hits, s["fast_llm_model"])
-    return (*found, question) if found else None
+    found = answer_from_notes(question, hits, s["fast_llm_model"]) if hits else None
+    return {"doubt": doubt, "hits": hits, "found": found}
+
+
+# Suggestions are rare on purpose: only for a doubt that matters, that the meeting has been stuck on for a while
+# (seen in two checks in a row, or a stuck debate that blocks something), at most every few minutes.
+SUGGEST_MIN_IMPORTANCE = 4
+SUGGEST_COOLDOWN_S = 8 * 60
+SUGGEST_MAX = 4  # per meeting
+SAME_DOUBT = 0.72  # cosine similarity of two questions about the same thing
+
+
+def _similar(a, b):
+    va, vb = llm.embed([a, b])
+    va, vb = np.asarray(va, dtype=float), np.asarray(vb, dtype=float)
+    return float(va @ vb / ((np.linalg.norm(va) * np.linalg.norm(vb)) or 1))
 
 
 class Recorder:
@@ -135,6 +203,7 @@ class Recorder:
         self.mic_silent_since, self.mic_warned = None, False
         self.recent = []  # (time, source, text, seg_id) for echo removal and recall
         self.shown_refs = set()
+        self._reset_suggestions()
         self.lock = threading.Lock()
         self.transcriber = Transcriber(self._on_text, lambda st: self.emit("transcriber", {"status": st}))
         self._stop_evt = threading.Event()
@@ -153,6 +222,7 @@ class Recorder:
             self.title, self.attendees = meeting["title"], meeting.get("attendees", [])
             self.meeting_id = meeting_id
             self.recent, self.shown_refs = [], set()
+            self._reset_suggestions()
             self.segmenters = {name: audio.Segmenter(name, self._on_segment) for name in ("me", "them")}
             # Each recording session (start → stop) keeps both tracks for the high-quality final pass.
             t0 = time.time()
@@ -306,7 +376,7 @@ class Recorder:
             except Exception:
                 traceback.print_exc()
             s = config.get()
-            if s["recall_enabled"] and time.time() - last_recall > s["recall_interval_s"] and not recall_busy.is_set():
+            if (s["recall_enabled"] or s.get("suggestions_enabled", True)) and time.time() - last_recall > s["recall_interval_s"] and not recall_busy.is_set():
                 last_recall = time.time()
                 recall_busy.set()
 
@@ -331,11 +401,49 @@ class Recorder:
             return
         recent = " ".join(r[2] for r in self.recent if now - r[0] < 90)
         meeting = self.store.get_meeting(mid)
-        found = check_recall(text, recent, self.knowledge, {meeting.get("obsidian_path")} | self.shown_refs, s)
-        if not found:
+        res = check_recall(text, recent, self.knowledge, {meeting.get("obsidian_path")} | self.shown_refs, s)
+        if not res:
+            self._last_doubt = None
             return
-        hit, message, doubt = found
-        self.shown_refs.add(hit["ref"])
-        if self.meeting_id == mid:
-            self.emit("recall", {"meeting_id": mid, "ref": hit["ref"], "title": hit["title"], "date": hit["date"],
-                                 "kind": hit["kind"], "message": message, "doubt": doubt, "score": hit["score"]})
+        doubt = res["doubt"]
+        if res["found"]:
+            hit, message = res["found"]
+            self.shown_refs.add(hit["ref"])
+            self._suggested.append(doubt["pregunta"])  # answered: no suggestion for it later
+            if self.meeting_id == mid and s["recall_enabled"]:
+                self.emit("recall", {"meeting_id": mid, "ref": hit["ref"], "title": hit["title"], "date": hit["date"],
+                                     "kind": hit["kind"], "message": message, "doubt": doubt["pregunta"],
+                                     "score": hit["score"]})
+            return
+        if s.get("suggestions_enabled", True):
+            self._maybe_suggest(mid, doubt, text, res["hits"], s)
+
+    def _reset_suggestions(self):
+        self._last_doubt = None  # (time, question) of the previous check's doubt
+        self._suggested = []  # questions already suggested on (or answered by recall)
+        self._suggestions = 0
+        self._last_suggestion = 0.0
+
+    def _maybe_suggest(self, mid, doubt, text, hits, s):
+        """A suggestion for a doubt or debate the meeting is stuck on. Rare on purpose (see SUGGEST_*)."""
+        now, q = time.time(), doubt["pregunta"]
+        prev, self._last_doubt = self._last_doubt, (now, q)
+        if doubt["importancia"] < SUGGEST_MIN_IMPORTANCE:
+            return
+        if self._suggestions >= SUGGEST_MAX or now - self._last_suggestion < SUGGEST_COOLDOWN_S:
+            return
+        if any(_similar(q, old) >= SAME_DOUBT for old in self._suggested[-6:]):
+            return  # already helped with this one (or recall answered it)
+        persistent = bool(prev and now - prev[0] < 3 * s["recall_interval_s"] and _similar(q, prev[1]) >= SAME_DOUBT)
+        blocking = doubt["atascados"] and doubt["importancia"] >= 5
+        if not (persistent or blocking):
+            return  # wait: most doubts get answered in the conversation within a minute
+        sug = suggest(doubt, text, hits[:3], s["fast_llm_model"])
+        self._suggested.append(q)
+        if not sug or self.meeting_id != mid:
+            return
+        self._suggestions += 1
+        self._last_suggestion = now
+        self._last_doubt = None
+        print(f"sugerencia en {mid}: {q}", flush=True)
+        self.emit("suggestion", {"meeting_id": mid, "doubt": q, "tipo": doubt["tipo"], **sug})

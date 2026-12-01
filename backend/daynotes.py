@@ -8,7 +8,7 @@ import llm
 import obsidian
 from notes import DISCRETION
 
-FOLDER = "Notas del día"
+FOLDER = obsidian.DAYNOTES
 
 SYSTEM = """Revisas las notas personales que el usuario tomó durante su día de trabajo (desarrollo y gestión técnica; español con términos en inglés).
 Decide qué información merece guardarse en su base de conocimiento de Obsidian para consultarla en el futuro.
@@ -17,8 +17,9 @@ Responde SOLO con JSON:
  "entradas": [{"tema": "nombre del tema", "contenido": "viñetas Markdown con la información a guardar"}]}
 Guarda: decisiones, datos y configuraciones técnicas, soluciones a problemas, aprendizajes, acuerdos, contactos o referencias útiles.
 No guardes: tareas o recordatorios (ya están en su lista de TODO), notas triviales o personales sin valor futuro.
-Usa un tema existente si encaja (respeta su nombre exacto); crea uno nuevo solo si ninguno encaja. Temas: entidades estables
-(proyectos, sistemas, clientes, herramientas), no frases. Si no hay nada relevante, "entradas": [].
+Usa un tema existente si encaja (respeta su nombre exacto), aunque sea más general; crea uno nuevo solo si ninguno encaja.
+Temas: entidades estables con nombre corto (proyectos, sistemas, clientes, herramientas, prácticas), no frases, tareas, PRs
+ni personas. Si no hay nada relevante, "entradas": [].
 Reescribe el contenido de forma clara y autocontenida (que se entienda dentro de meses), sin inventar nada.
 """ + DISCRETION
 
@@ -43,8 +44,7 @@ def new_todo(text, day):
 
 
 def _existing_topics():
-    folder = obsidian.vault() / obsidian.TOPICS
-    return sorted(p.stem for p in folder.glob("*.md"))
+    return [stem for stem, _ in obsidian.notes_in(obsidian.TOPICS)]
 
 
 def _marker(day):
@@ -105,12 +105,21 @@ def process(store, day, io=None):
             raise RuntimeError("El modelo devolvió una respuesta incompleta; se reintentará")
     entries = [e for e in (res.get("entradas") or []) if isinstance(e, dict) and e.get("tema") and e.get("contenido")]
 
+    # Each entry goes to the topic note it means ("CLS (Cumulative Layout Shift)" → "CLS"); two entries for the same
+    # topic become one block (a day has one block per topic).
+    known = obsidian.notes_in(obsidian.TOPICS)
+    merged = {}
+    ignored = obsidian.ignored("topics")
+    for e in entries:
+        name = obsidian.resolve_topic(e["tema"], known)
+        if obsidian.is_ignored_topic(name, ignored):
+            continue  # the user doesn't want that topic: the day's note keeps the text
+        merged[name] = (merged[name] + "\n" if name in merged else "") + e["contenido"].strip()
+
     # The day's own note: the user's notes and TODOs as they were, plus links to what was saved.
-    v = obsidian.vault()
-    (v / FOLDER).mkdir(exist_ok=True)
-    path = v / FOLDER / f"{day}.md"
-    day_link = f"[[{FOLDER}/{day}|notas del día]]"
-    saved = [obsidian.safe_name(e["tema"], 60) for e in entries]
+    path = obsidian.daynote_path(day)
+    day_link = obsidian.wikilink(path, "notas del día")
+    saved = list(merged)
     todos = "\n".join(f"- [{'x' if t.get('done') else ' '}] {t['text']}" for t in rec["todos"]) or "—"
     text = (f"---\ntype: notas-dia\nfecha: {day}\ntags: [notas-dia]\n---\n"
             f"# Notas del día · {datetime.fromisoformat(day):%d/%m/%Y}\n\n"
@@ -121,8 +130,8 @@ def process(store, day, io=None):
     io.write(path, text, "daynote", day)
 
     _remove_old_entries(day, set(saved))
-    for e in entries:
-        _upsert_topic_entry(e["tema"], day, e["contenido"], day_link)
+    for name, content in merged.items():
+        _upsert_topic_entry(name, day, content, day_link)
     result = {"resumen": res.get("resumen", ""), "temas": saved, "path": str(path)}
     store.mark_day_processed(day, result)
     return result

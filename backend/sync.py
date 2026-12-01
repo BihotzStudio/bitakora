@@ -61,9 +61,12 @@ class Sync:
     def write(self, path, text, kind, ref):
         path = _key(path)
         with self.lock:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
             if os.path.exists(path):
                 current = _read(path)
                 t = self.store.tracked(path)
+                if current == text and t and t["hash"] == sha(text):
+                    return  # nothing changed: no write (OneDrive would upload it again for nothing)
                 # User text: changed since the app wrote it, or imported from Obsidian (edited=1), which may hold
                 # parts the app does not parse (lines above "## Notas", extra sections…).
                 if current != text and (t is None or sha(current) != t["hash"] or t["edited"]):
@@ -79,6 +82,29 @@ class Sync:
                     self.backup(path, _read(path))
                 os.remove(path)
             self.store.untrack(path)
+
+    def move(self, old, new):
+        """Moves a file inside the vault keeping its tracking (hash, edited flag). Returns the new path."""
+        old, new = _key(old), _key(new)
+        with self.lock:
+            if old == new or not os.path.exists(old):
+                return old
+            Path(new).parent.mkdir(parents=True, exist_ok=True)
+            if os.path.exists(new):
+                raise FileExistsError(new)
+            os.replace(old, new)
+            t = self.store.tracked(old)
+            if t:
+                self.store.untrack(old)
+                self.store.track_file(new, t["kind"], t["ref"], t["hash"], os.path.getmtime(new), t["edited"])
+            return new
+
+    def retrack(self, path, text):
+        """The app changed a tracked file in place (e.g. fixed its links): it is still in sync."""
+        path = _key(path)
+        t = self.store.tracked(path)
+        if t:
+            self.store.track_file(path, t["kind"], t["ref"], sha(text), os.path.getmtime(path), t["edited"])
 
     def io(self):
         sync = self
@@ -146,10 +172,10 @@ class Sync:
             p = m.get("obsidian_path")
             if p and os.path.exists(p) and not self.store.tracked(_key(p)):
                 self.store.track_file(_key(p), "meeting", m["id"], sha(_read(p)), os.path.getmtime(p))
-                tp = v / obsidian.TRANSCRIPTS / Path(p).name
-                if tp.exists() and not self.store.tracked(_key(tp)):
-                    self.store.track_file(_key(tp), "transcript", m["id"], sha(_read(tp)), os.path.getmtime(tp))
-        for p in (v / "Diario").glob("*.md") if (v / "Diario").is_dir() else []:
+                for tp in obsidian.transcript_candidates(v, Path(p)):
+                    if tp.exists() and not self.store.tracked(_key(tp)):
+                        self.store.track_file(_key(tp), "transcript", m["id"], sha(_read(tp)), os.path.getmtime(tp))
+        for p in (v / obsidian.DAILY).rglob("*.md") if (v / obsidian.DAILY).is_dir() else []:
             if not self.store.tracked(_key(p)) and "type: diario" in _read(p)[:300]:
                 self.store.track_file(_key(p), "daily", p.stem, sha(_read(p)), os.path.getmtime(p))
 
@@ -184,9 +210,9 @@ class Sync:
                     self.pull_meeting(t["ref"], path)
                 elif t["kind"] == "daily":
                     self.pull_daily(t["ref"], path)
-                else:  # transcript: remember it was edited so a rewrite keeps a backup
+                else:  # transcript, recurring meeting…: remember it was edited so a rewrite keeps a backup
                     self.store.track_file(path, t["kind"], t["ref"], t["hash"], mtime, edited=1)
-                    print(f"sync: transcripción editada en Obsidian: {Path(path).name}", flush=True)
+                    print(f"sync: {t['kind']} editado en Obsidian: {Path(path).name}", flush=True)
             except Exception:
                 traceback.print_exc()
 
