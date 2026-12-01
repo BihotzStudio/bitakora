@@ -1,18 +1,29 @@
-"""Detects meetings by watching which apps hold the microphone (Windows privacy registry) plus window titles."""
+"""Detects meetings by watching which apps hold the microphone plus window titles.
+
+Windows: the privacy registry and Win32 window titles. macOS: Core Audio and Quartz (macos.py)."""
 import ctypes
-import ctypes.wintypes as wt
 import re
+import sys
 import threading
 import time
 import traceback
-import winreg
+
+if sys.platform == "win32":
+    import ctypes.wintypes as wt
+    import winreg
 
 import config
 import teams_call
 
 MIC_KEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
 BROWSERS = ("chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "arc.exe", "vivaldi.exe")
-SELF_MARKERS = ("python", "electron", "meeting-notes", "meetingnotes")
+# macOS: bundle ids of the browsers (their helper processes capture the mic: com.google.Chrome.helper, …).
+MAC_BROWSERS = ("com.google.chrome", "com.microsoft.edgemac", "org.mozilla.firefox", "com.brave.browser",
+                "company.thebrowser.browser", "com.operasoftware.opera", "com.vivaldi.vivaldi", "com.apple.safari",
+                "com.apple.webkit")
+MAC_BROWSER_APPS = ("google chrome", "microsoft edge", "firefox.app", "brave browser", "arc.app", "opera.app",
+                    "vivaldi.app", "safari.app")  # by path, for a helper without a bundle id
+SELF_MARKERS = ("python", "electron", "meeting-notes", "meetingnotes", "bitakora")
 # Teams no longer shows the call for this long: the user hung up. A re-render hides it ~1 s, and sharing the
 # screen (the meeting window minimizes and the compact view opens) hid it up to ~13 s: 3 s cut meetings in two.
 TEAMS_GONE_S = 20
@@ -59,6 +70,12 @@ def apps_using_mic():
     return found
 
 
+def _is_browser(app):
+    low = app.lower()
+    return (low.endswith(BROWSERS) or low.startswith(MAC_BROWSERS)
+            or any(f"/{b}" in low for b in MAC_BROWSER_APPS))
+
+
 def window_titles():
     user32 = ctypes.windll.user32
     titles = []
@@ -89,7 +106,7 @@ def classify():
             return "Microsoft Teams", _teams_title(titles)
         if "zoom" in low:
             return "Zoom", ""
-    if any(low.endswith(b) for low in (a.lower() for a in apps) for b in BROWSERS):
+    if any(_is_browser(a) for a in apps):
         meet = _meet_title(titles)
         if meet is not None:
             return "Google Meet", meet
@@ -133,6 +150,10 @@ def _meet_title(titles):
         if t.lower() in ("google meet", "meet"):
             return ""
     return None
+
+
+if sys.platform == "darwin":
+    from macos import apps_using_mic, window_titles  # noqa: E402,F811
 
 
 class Detector:

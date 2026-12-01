@@ -31,11 +31,17 @@ def set_emitter(fn):
 def recommended():
     """The models that fit this computer (same rule as the first-run setup)."""
     vram = hardware.nvidia_vram_gb()
-    pick = lambda items: next(m["id"] for m in items if m.get("min_vram", 0) <= vram)  # noqa: E731
+    llm_mem = hardware.llm_memory_gb()  # NVIDIA VRAM, or the unified memory share on Apple Silicon
+    pick = lambda items: next(m["id"] for m in items if m.get("min_vram", 0) <= llm_mem)  # noqa: E731
+    if hardware.IS_MAC:
+        # Whisper runs on the CPU on a Mac: a light live model, a better one after the meeting if memory allows.
+        whisper, final = "small", ("large-v3-turbo" if hardware.ram_gb() >= 16 else "medium")
+    else:
+        whisper = "large-v3-turbo" if vram >= 4 else "small"
+        final = "large-v3" if vram >= 7 else ("large-v3-turbo" if vram >= 4 else "medium")
     return {"llm_model": pick(CATALOG["llm"]), "fast_llm_model": pick(CATALOG["fast_llm"]),
-            "whisper_model": "large-v3-turbo" if vram >= 4 else "small",
-            "final_model": "large-v3" if vram >= 7 else ("large-v3-turbo" if vram >= 4 else "medium"),
-            "vram_gb": round(vram, 1)}
+            "whisper_model": whisper, "final_model": final,
+            "vram_gb": round(vram, 1), "mac": hardware.IS_MAC, "ram_gb": round(hardware.ram_gb())}
 
 
 # ---------- what is installed ----------

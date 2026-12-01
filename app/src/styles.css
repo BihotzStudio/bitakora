@@ -88,6 +88,9 @@ input, select, textarea { font: inherit; color: inherit; }
 .main { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
 .titlebar-drag { position: relative; z-index: 40; height: 42px; flex-shrink: 0; -webkit-app-region: drag; display: flex; align-items: center; justify-content: flex-end; padding-right: 150px; /* window controls */ }
 .titlebar-drag .btn-new-note { margin-left: auto; }
+/* macOS: the traffic lights are on the left, over the sidebar; nothing to leave room for on the right. */
+.platform-darwin .sidebar-top { padding-left: 78px; }
+.platform-darwin .titlebar-drag { padding-right: 16px; }
 .btn-back { -webkit-app-region: no-drag; margin-left: 12px; display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; border-radius: 8px; padding: 4px 10px 4px 6px; font-size: 13px; color: var(--ink-2); }
 .btn-back:hover:not(:disabled) { background: var(--hover-2); color: var(--ink); }
 .btn-back:disabled { opacity: .35; cursor: default; }

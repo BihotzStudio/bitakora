@@ -1,4 +1,5 @@
 // First-run setup: everything Bitakora needs, downloaded and installed for the current user (no admin rights).
+// Windows and macOS.
 //   1. uv (Astral) -> a private Python 3.12 + the backend's packages (CUDA ones only with an NVIDIA GPU)
 //   2. Ollama (if missing) + the language models that fit this computer
 //   3. Whisper and voice-separation models, the notes folder and the first settings
@@ -8,28 +9,45 @@ const fs = require('fs');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 
-const UV_URL = 'https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip';
-const OLLAMA_URL = 'https://ollama.com/download/OllamaSetup.exe';
+const IS_MAC = process.platform === 'darwin';
+const UV_RELEASES = 'https://github.com/astral-sh/uv/releases/latest/download';
+const UV_URL = IS_MAC
+  ? `${UV_RELEASES}/uv-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin.tar.gz`
+  : `${UV_RELEASES}/uv-x86_64-pc-windows-msvc.zip`;
+const OLLAMA_URL = IS_MAC ? 'https://ollama.com/download/Ollama-darwin.zip' : 'https://ollama.com/download/OllamaSetup.exe';
 const OLLAMA_API = 'http://127.0.0.1:11434';
 const EMBED_MODEL = 'bge-m3';
 
-const roaming = process.env.APPDATA || app.getPath('appData');
+// macOS: ~/Library/Application Support (the backend's config.py uses the same folder).
+const roaming = (!IS_MAC && process.env.APPDATA) || app.getPath('appData');
 const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 // Installs from before the rename keep their data in "MeetingNotes".
 const DATA_DIR = fs.existsSync(path.join(roaming, 'MeetingNotes', 'meetings.db'))
   ? path.join(roaming, 'MeetingNotes') : path.join(roaming, 'Bitakora');
-const RUNTIME_DIR = path.join(local, 'Bitakora');
+const RUNTIME_DIR = IS_MAC ? path.join(DATA_DIR, 'runtime') : path.join(local, 'Bitakora');
 const SETUP_LOG = path.join(DATA_DIR, 'setup.log');
 
 const backendDir = () => (app.isPackaged
   ? path.join(process.resourcesPath, 'backend')
   : path.join(__dirname, '..', '..', 'backend'));
 
+/** The Python inside a virtual environment folder. */
+const venvPython = (dir) => (IS_MAC ? path.join(dir, 'bin', 'python') : path.join(dir, 'Scripts', 'python.exe'));
+const RUNTIME_PYTHON = venvPython(path.join(RUNTIME_DIR, 'python'));
+
 /** The backend's Python: a developer's backend/.venv, else the one this setup creates. */
 function pythonPath() {
-  const dev = path.join(backendDir(), '.venv', 'Scripts', 'python.exe');
+  const dev = venvPython(path.join(backendDir(), '.venv'));
   if (!app.isPackaged && fs.existsSync(dev)) return dev;
-  return path.join(RUNTIME_DIR, 'python', 'Scripts', 'python.exe');
+  return RUNTIME_PYTHON;
+}
+
+/** macOS: the system audio helper (app/native/mac), packaged next to the backend. */
+function audiotapPath() {
+  if (!IS_MAC) return null;
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'bin', 'bitakora-audiotap')
+    : path.join(__dirname, '..', 'native', 'mac', 'build', 'bitakora-audiotap');
 }
 
 function readSettings() {
@@ -113,14 +131,19 @@ async function download(url, dest, onPct) {
 }
 
 async function ensureUv(step) {
-  const uv = path.join(RUNTIME_DIR, 'uv', 'uv.exe');
+  const uv = path.join(RUNTIME_DIR, 'uv', IS_MAC ? 'uv' : 'uv.exe');
   if (fs.existsSync(uv)) return uv;
   fs.mkdirSync(path.dirname(uv), { recursive: true });
-  const zip = path.join(RUNTIME_DIR, 'uv.zip');
-  await download(UV_URL, zip, (p) => step('Descargando el instalador de Python (uv)', p));
-  await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', path.dirname(uv)]);
-  fs.rmSync(zip, { force: true });
-  if (!fs.existsSync(uv)) throw new Error('No se encontró uv.exe tras descomprimirlo');
+  const archive = path.join(RUNTIME_DIR, IS_MAC ? 'uv.tar.gz' : 'uv.zip');
+  await download(UV_URL, archive, (p) => step('Descargando el instalador de Python (uv)', p));
+  if (IS_MAC) {
+    // The archive holds uv-<arch>-apple-darwin/uv.
+    await run('/usr/bin/tar', ['-xzf', archive, '-C', path.dirname(uv), '--strip-components', '1']);
+  } else {
+    await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', archive, '-C', path.dirname(uv)]);
+  }
+  fs.rmSync(archive, { force: true });
+  if (!fs.existsSync(uv)) throw new Error(`No se encontró ${path.basename(uv)} tras descomprimirlo`);
   return uv;
 }
 
@@ -128,28 +151,59 @@ async function ollamaUp() {
   try { return (await fetch(`${OLLAMA_API}/api/version`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
 }
 
+// macOS: Ollama.app in /Applications or ~/Applications (where this setup puts it), or Homebrew's ollama.
+const MAC_OLLAMA_APP = path.join(os.homedir(), 'Applications', 'Ollama.app');
+
 function ollamaExe() {
-  const candidates = [path.join(local, 'Programs', 'Ollama', 'ollama.exe'), path.join(process.env.ProgramFiles || '', 'Ollama', 'ollama.exe')];
+  const candidates = IS_MAC
+    ? [path.join('/Applications', 'Ollama.app', 'Contents', 'Resources', 'ollama'),
+      path.join(MAC_OLLAMA_APP, 'Contents', 'Resources', 'ollama'), '/opt/homebrew/bin/ollama', '/usr/local/bin/ollama']
+    : [path.join(local, 'Programs', 'Ollama', 'ollama.exe'), path.join(process.env.ProgramFiles || '', 'Ollama', 'ollama.exe')];
   // Installed with winget, scoop or in another folder: whatever is on the PATH.
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) if (dir) candidates.push(path.join(dir, 'ollama.exe'));
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) if (dir) candidates.push(path.join(dir, IS_MAC ? 'ollama' : 'ollama.exe'));
   return candidates.find((p) => fs.existsSync(p));
+}
+
+async function installOllama(step) {
+  if (IS_MAC) {
+    // The app, unzipped into ~/Applications (no admin rights); its server is started headless (startOllama).
+    const zip = path.join(RUNTIME_DIR, 'Ollama-darwin.zip');
+    fs.mkdirSync(RUNTIME_DIR, { recursive: true });
+    await download(OLLAMA_URL, zip, (p) => step('Descargando Ollama (modelos de lenguaje en local)', p));
+    step('Instalando Ollama', null);
+    fs.mkdirSync(path.dirname(MAC_OLLAMA_APP), { recursive: true });
+    await run('/usr/bin/ditto', ['-x', '-k', zip, path.dirname(MAC_OLLAMA_APP)]);
+    fs.rmSync(zip, { force: true });
+    return;
+  }
+  const installer = path.join(RUNTIME_DIR, 'OllamaSetup.exe');
+  await download(OLLAMA_URL, installer, (p) => step('Descargando Ollama (modelos de lenguaje en local)', p));
+  step('Instalando Ollama', null);
+  await run(installer, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-']);
+  fs.rmSync(installer, { force: true });
+}
+
+/**
+ * Starts Ollama's server if it is installed and not running; true once it answers. The Windows installer starts
+ * Ollama at login, nothing does on a Mac (it runs headless): the app calls this on every start.
+ */
+async function startOllama(exe = ollamaExe()) {
+  if (await ollamaUp()) return true;
+  if (!exe) return false;
+  spawn(exe, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  for (let i = 0; i < 60 && !(await ollamaUp()); i += 1) await new Promise((r) => setTimeout(r, 1000));
+  return ollamaUp();
 }
 
 async function ensureOllama(step) {
   if (await ollamaUp()) return;
   let exe = ollamaExe();
   if (!exe) {
-    const installer = path.join(RUNTIME_DIR, 'OllamaSetup.exe');
-    await download(OLLAMA_URL, installer, (p) => step('Descargando Ollama (modelos de lenguaje en local)', p));
-    step('Instalando Ollama', null);
-    await run(installer, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-']);
-    fs.rmSync(installer, { force: true });
+    await installOllama(step);
     exe = ollamaExe();
     if (!exe) throw new Error('Ollama no se ha instalado. Instálalo desde https://ollama.com y vuelve a intentarlo.');
   }
-  if (!(await ollamaUp())) spawn(exe, ['serve'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-  for (let i = 0; i < 60 && !(await ollamaUp()); i += 1) await new Promise((r) => setTimeout(r, 1000));
-  if (!(await ollamaUp())) throw new Error('Ollama no responde en el puerto 11434.');
+  if (!(await startOllama(exe))) throw new Error('Ollama no responde en el puerto 11434.');
 }
 
 async function pullModel(model, step) {
@@ -193,6 +247,7 @@ const catalog = () => JSON.parse(fs.readFileSync(path.join(backendDir(), 'models
 let vramCache = null;
 function nvidiaVramGb() {
   if (vramCache) return vramCache;
+  if (process.platform !== 'win32') return (vramCache = Promise.resolve(0));
   const exe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'nvidia-smi.exe');
   vramCache = new Promise((resolve) => {
     execFile(fs.existsSync(exe) ? exe : 'nvidia-smi', ['--query-gpu=memory.total', '--format=csv,noheader,nounits'],
@@ -205,16 +260,24 @@ function nvidiaVramGb() {
   return vramCache;
 }
 
+const RAM_GB = os.totalmem() / 1024 ** 3;
+const APPLE_SILICON = IS_MAC && (process.arch === 'arm64' || /apple/i.test(os.cpus()[0]?.model || ''));
+
+/** Memory the language models can use, comparable to NVIDIA VRAM: on Apple Silicon Ollama uses the unified
+ * memory, of which macOS lets the GPU take about two thirds (same rule as backend/hardware.py). */
+const llmMemoryGb = (vram) => (APPLE_SILICON ? RAM_GB * 0.6 : vram);
+
 /** Models that fit this computer (same rule as backend/models.py). */
 function recommendedModels(vram) {
   const c = catalog();
-  const pick = (items) => (items.find((m) => (m.min_vram || 0) <= vram) || items[items.length - 1]).id;
-  return {
-    llm_model: pick(c.llm), fast_llm_model: pick(c.fast_llm),
+  const mem = llmMemoryGb(vram);
+  const pick = (items) => (items.find((m) => (m.min_vram || 0) <= mem) || items[items.length - 1]).id;
+  // On a Mac Whisper runs on the CPU (faster-whisper has no Metal backend).
+  const whisper = IS_MAC ? { whisper_model: 'small', final_model: RAM_GB >= 15 ? 'large-v3-turbo' : 'medium' } : {
     whisper_model: vram >= 4 ? 'large-v3-turbo' : 'small',
     final_model: vram >= 7 ? 'large-v3' : (vram >= 4 ? 'large-v3-turbo' : 'medium'),
-    final_pass: true,
   };
+  return { llm_model: pick(c.llm), fast_llm_model: pick(c.fast_llm), ...whisper, final_pass: true };
 }
 
 /**
@@ -252,7 +315,7 @@ async function runSetup(choices, step, phase) {
     });
   }
   const vram = await nvidiaVramGb();
-  const gpu = vram >= 4;
+  const gpu = vram >= 4; // CUDA: Windows with an NVIDIA card only
   const models = { ...recommendedModels(vram), ...(choices.models || {}) };
   step('Instalando los componentes de Bitakora (la primera vez tarda unos minutos)', null);
   await installPackages(gpu, step);
@@ -262,14 +325,16 @@ async function runSetup(choices, step, phase) {
   for (const m of [...new Set([models.llm_model, models.fast_llm_model, EMBED_MODEL])]) await pullModel(m, step);
 
   phase(2);
-  const ctx = vram >= 11 ? 24576 : (vram >= 7 ? 16384 : 8192);
+  const mem = llmMemoryGb(vram);
+  const ctx = mem >= 11 ? 24576 : (mem >= 7 ? 16384 : 8192);
   await bootstrap(['settings', JSON.stringify({
     ...models, whisper_device: gpu ? 'cuda' : 'cpu', llm_ctx: ctx, user_name: choices.name || 'Yo', vault_path: choices.vault_path,
   })], step);
   await bootstrap(['models'], step);
 
   phase(3);
-  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!choices.startup, args: ['--hidden'] });
+  // At login it starts in the tray / menu bar: --hidden on Windows, openAsHidden (and wasOpenedAtLogin) on macOS.
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!choices.startup, openAsHidden: true, args: ['--hidden'] });
   await bootstrap(['settings', JSON.stringify({ setup_done: true })], step);
   log('=== setup done');
 }
@@ -295,7 +360,7 @@ async function installPackages(cuda, step) {
 
 /** True when this version's requirements differ from what is installed (not for a developer's backend/.venv). */
 function packagesOutdated() {
-  if (pythonPath() !== path.join(RUNTIME_DIR, 'python', 'Scripts', 'python.exe') || !fs.existsSync(pythonPath())) return false;
+  if (pythonPath() !== RUNTIME_PYTHON || !fs.existsSync(pythonPath())) return false;
   try {
     const s = JSON.parse(fs.readFileSync(STAMP, 'utf-8'));
     return s.digest !== requirementsDigest(s.cuda);
@@ -342,6 +407,7 @@ async function defaults() {
   return {
     name: os.userInfo().username, vault_path: path.join(docs, 'Bitakora'), startup: true, log: SETUP_LOG,
     catalog: c, vram_gb: Math.round(vram * 10) / 10, models: recommendedModels(vram),
+    mac: IS_MAC, ram_gb: Math.round(RAM_GB),
     have: {
       python: fs.existsSync(pythonPath()),
       ollama: running || ollamaExeFound,
@@ -352,4 +418,7 @@ async function defaults() {
   };
 }
 
-module.exports = { stopChildren, needsSetup, runSetup, defaults, pythonPath, backendDir, packagesOutdated, updatePackages, DATA_DIR };
+module.exports = {
+  stopChildren, needsSetup, runSetup, defaults, pythonPath, backendDir, audiotapPath, packagesOutdated, updatePackages,
+  startOllama, DATA_DIR,
+};

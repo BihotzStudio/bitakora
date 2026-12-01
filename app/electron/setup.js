@@ -62,9 +62,11 @@ window.setup.defaults().then((d) => {
   const found = have.ollama
     ? ` Ollama ya está instalado${have.ollama_models.length ? ': los modelos que ya tienes no se vuelven a descargar' : ''}.`
     : '';
-  $('hw').textContent = (gpu
-    ? `Tarjeta NVIDIA con ${d.vram_gb} GB: ya están elegidos los modelos recomendados para tu equipo.`
-    : 'No hay tarjeta NVIDIA: se usará el procesador, con modelos ligeros.') + found;
+  $('hw').textContent = (d.mac
+    ? `Mac con ${d.ram_gb} GB de memoria: ya están elegidos los modelos recomendados para tu equipo.`
+    : gpu
+      ? `Tarjeta NVIDIA con ${d.vram_gb} GB: ya están elegidos los modelos recomendados para tu equipo.`
+      : 'No hay tarjeta NVIDIA: se usará el procesador, con modelos ligeros.') + found;
   fill('llm_model', catalog.llm, d.models.llm_model);
   fill('fast_llm_model', catalog.fast_llm, d.models.fast_llm_model);
   fill('whisper_model', catalog.whisper, d.models.whisper_model);

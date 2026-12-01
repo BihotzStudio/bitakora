@@ -8,3 +8,5 @@ app/release/
 correccion_*.txt
 .claude/
 app/release-next/
+
+app/native/mac/build/

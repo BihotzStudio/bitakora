@@ -1,6 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// html.platform-darwin / platform-win32: the window controls sit in different corners (styles.css).
+window.addEventListener('DOMContentLoaded', () => document.documentElement.classList.add(`platform-${process.platform}`));
+
 contextBridge.exposeInMainWorld('desktop', {
+  platform: process.platform,
   focus: () => ipcRenderer.invoke('focus'),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   // Token for the local API (see main.cjs).

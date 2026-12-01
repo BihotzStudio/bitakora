@@ -43,7 +43,10 @@ from sync import Sync
 @asynccontextmanager
 async def lifespan(_app):
     # Only the running server writes it: a script that merely imports this module must not replace the token.
-    (config.APP_DIR / "api_token").write_text(API_TOKEN, "utf-8")
+    token_file = config.APP_DIR / "api_token"
+    token_file.write_text(API_TOKEN, "utf-8")
+    if os.name != "nt":
+        os.chmod(token_file, 0o600)  # macOS: readable only by this user (Windows: the profile folder already is)
     hub.loop = asyncio.get_running_loop()
     bg(reindex_forever)
     bg(finalpass.cleanup_old_audio)

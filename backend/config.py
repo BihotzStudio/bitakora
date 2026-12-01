@@ -1,12 +1,17 @@
-"""Persistent settings stored in %APPDATA%/Bitakora/settings.json."""
+"""Persistent settings stored in %APPDATA%/Bitakora/settings.json (macOS: ~/Library/Application Support/Bitakora)."""
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 
 import hardware
 
-_ROAMING = Path(os.environ.get("APPDATA", str(Path.home())))
+# The same folder the desktop app uses (Electron's appData): see app/electron/setup.cjs.
+if sys.platform == "darwin":
+    _ROAMING = Path.home() / "Library" / "Application Support"
+else:
+    _ROAMING = Path(os.environ.get("APPDATA", str(Path.home())))
 # Installs from before the rename keep their data in "MeetingNotes".
 APP_DIR = _ROAMING / "MeetingNotes" if (_ROAMING / "MeetingNotes" / "meetings.db").exists() else _ROAMING / "Bitakora"
 APP_DIR.mkdir(parents=True, exist_ok=True)
@@ -30,7 +35,7 @@ DEFAULTS = {
     "glossary": [],  # technical terms and names (edited by the user; also learned from transcript corrections)
     "corrections": {},  # {"mercear": "mergear"}: learned from the user's transcript corrections
     "whisper_model": "large-v3-turbo",
-    "whisper_device": "cuda",
+    "whisper_device": "cpu" if sys.platform == "darwin" else "cuda",  # faster-whisper has no Metal backend
     "final_pass": True,  # re-transcribe the saved audio with a better model when the meeting ends
     "final_model": "large-v3",
     "keep_audio_days": 30,

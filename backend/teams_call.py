@@ -5,9 +5,12 @@ undetected. A Teams meeting window has a "Salir" (hang-up) button while the call
 carry each participant's name ("Ana García López, El vídeo está activado, …").
 """
 import ctypes
-import ctypes.wintypes as wt
 import re
+import sys
 import threading
+
+if sys.platform == "win32":
+    import ctypes.wintypes as wt
 
 # Teams windows that are app sections ("Chat | General | Microsoft Teams"), not a meeting: not searched.
 SECTIONS = {"chat", "calendario", "calendar", "actividad", "activity", "teams", "equipos", "llamadas", "calls",
@@ -63,7 +66,10 @@ _last_call = {}  # hwnd -> title of the window where the last call was seen
 
 
 def find_call():
-    """{"title", "window"} for the Teams window with a call going on, or None."""
+    """{"title", "window"} for the Teams window with a call going on, or None. Windows only: on a Mac, Teams
+    calls are detected by the microphone and the window title (detector.py)."""
+    if sys.platform != "win32":
+        return None
     auto = _auto()
     if not auto:
         return None

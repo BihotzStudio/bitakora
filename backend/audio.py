@@ -1,5 +1,9 @@
-"""Audio capture (microphone + WASAPI system loopback) and speech segmentation."""
+"""Audio capture (microphone + system audio) and speech segmentation.
+
+Windows: microphone and WASAPI loopback through PyAudioWPatch. macOS: see audio_mac.py (the same functions and
+AudioSource, over Core Audio and ScreenCaptureKit)."""
 import math
+import sys
 import threading
 import time
 import traceback
@@ -7,8 +11,10 @@ import wave
 from collections import deque
 
 import numpy as np
-import pyaudiowpatch as pyaudio
 from scipy.signal import resample_poly
+
+if sys.platform == "win32":
+    import pyaudiowpatch as pyaudio
 
 TARGET_SR = 16000
 FRAME = 480  # 30 ms at 16 kHz
@@ -72,6 +78,28 @@ def default_devices():
     return (mic if mic is not None and mic >= 0 else None), loop
 
 
+class Resampler:
+    """Any input rate -> TARGET_SR, block by block.
+
+    Resampling each 100 ms block on its own leaves a click at every block edge: blocks are resampled with the
+    previous samples as context and the output is delayed by `ctx` input samples (a few ms)."""
+
+    def __init__(self, rate):
+        g = math.gcd(TARGET_SR, rate)
+        self.up, self.down = TARGET_SR // g, rate // g
+        self.ctx = self.down * max(1, math.ceil(64 / self.down))
+        self.tail = np.zeros(2 * self.ctx, dtype=np.float32)
+
+    def __call__(self, x):
+        if self.up == self.down:
+            return x
+        buf = np.concatenate([self.tail, x])
+        self.tail = buf[-2 * self.ctx:]
+        y = resample_poly(buf, self.up, self.down)
+        a = self.ctx * self.up // self.down
+        return y[a:a + len(x) * self.up // self.down]
+
+
 class AudioSource:
     """Captures one device, downmixes to mono 16 kHz float32 and hands blocks to on_audio(name, samples)."""
 
@@ -84,12 +112,7 @@ class AudioSource:
         info = p.get_device_info_by_index(device_index)
         self.channels = max(1, int(info["maxInputChannels"]))
         self.rate = int(info["defaultSampleRate"])
-        g = math.gcd(TARGET_SR, self.rate)
-        self.up, self.down = TARGET_SR // g, self.rate // g
-        # Resampling each 100 ms block on its own leaves a click at every block edge: blocks are resampled with
-        # the previous samples as context and the output is delayed by `ctx` input samples (a few ms).
-        self.ctx = self.down * max(1, math.ceil(64 / self.down))
-        self.tail = np.zeros(2 * self.ctx, dtype=np.float32)
+        self.resampler = Resampler(self.rate)
         with _pa_lock:
             _open_streams += 1
         self.closed = False
@@ -108,22 +131,13 @@ class AudioSource:
                 self.closed = True
                 _open_streams -= 1
 
-    def _resample(self, x):
-        if self.up == self.down:
-            return x
-        buf = np.concatenate([self.tail, x])
-        self.tail = buf[-2 * self.ctx:]
-        y = resample_poly(buf, self.up, self.down)
-        a = self.ctx * self.up // self.down
-        return y[a:a + len(x) * self.up // self.down]
-
     def _cb(self, data, frames, time_info, status):
         self.last_cb = time.time()
         try:
             x = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
             if self.channels > 1:
                 x = x.reshape(-1, self.channels).mean(axis=1)
-            y = self._resample(x)
+            y = self.resampler(x)
             self.on_audio(self.name, y.astype(np.float32))
         except Exception:
             traceback.print_exc()
@@ -250,3 +264,8 @@ class Segmenter:
     def flush(self):
         if self.in_speech:
             self._flush()
+
+
+if sys.platform == "darwin":
+    # Same interface on a Mac (defined last: audio_mac uses Resampler and TARGET_SR from above).
+    from audio_mac import AudioSource, default_devices, list_devices, pa  # noqa: E402,F401,F811

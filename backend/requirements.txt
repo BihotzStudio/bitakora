@@ -1,7 +1,6 @@
 fastapi
 uvicorn[standard]
 faster-whisper>=1.1
-PyAudioWPatch
 numpy
 scipy
 httpx
@@ -10,4 +9,10 @@ icalendar
 recurring-ical-events
 jiwer
 sherpa-onnx
-uiautomation
+# Windows: microphone + WASAPI loopback, and reading the Teams call through UI Automation.
+PyAudioWPatch; sys_platform == "win32"
+uiautomation; sys_platform == "win32"
+# macOS: microphone through Core Audio (PortAudio ships inside the wheel) and window titles for meeting detection.
+# System audio comes from the bitakora-audiotap helper (app/native/mac).
+sounddevice; sys_platform == "darwin"
+pyobjc-framework-Quartz; sys_platform == "darwin"

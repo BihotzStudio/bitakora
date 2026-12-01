@@ -76,7 +76,10 @@ export default function App() {
     if (prev.view !== 'meeting') setChatOpen(false);
   }, []);
   useEffect(() => {
-    const onKey = (e) => { if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); } };
+    // Alt+← (Windows), Cmd+[ (macOS, as in Finder and Safari).
+    const onKey = (e) => {
+      if ((e.altKey && e.key === 'ArrowLeft') || (e.metaKey && e.key === '[')) { e.preventDefault(); goBack(); }
+    };
     const onMouse = (e) => { if (e.button === 3) { e.preventDefault(); goBack(); } };
     window.addEventListener('keydown', onKey);
     window.addEventListener('mouseup', onMouse);

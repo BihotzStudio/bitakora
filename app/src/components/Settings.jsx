@@ -338,7 +338,9 @@ export default function Settings({ onClose, onSaved }) {
               </div>
               <p className="field-hint">
                 Al guardar, el modelo elegido se descarga solo si no lo tienes (verás el progreso abajo a la derecha); mientras tanto,
-                lo que lo necesite espera. {catalog?.recommended?.vram_gb > 0 ? `Tu tarjeta NVIDIA tiene ${catalog.recommended.vram_gb} GB.` : 'Sin tarjeta NVIDIA: mejor los modelos ligeros.'}
+                lo que lo necesite espera. {catalog?.recommended?.mac
+                  ? `Tu Mac tiene ${catalog.recommended.ram_gb} GB de memoria, que comparte con los modelos.`
+                  : catalog?.recommended?.vram_gb > 0 ? `Tu tarjeta NVIDIA tiene ${catalog.recommended.vram_gb} GB.` : 'Sin tarjeta NVIDIA: mejor los modelos ligeros.'}
               </p>
               {models === null && <p className="error-line">No se puede conectar con Ollama. ¿Está abierto?</p>}
             </>
