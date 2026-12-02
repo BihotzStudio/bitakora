@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS daily (
     obsidian_path TEXT,
     updated_ts REAL
 );
+CREATE TABLE IF NOT EXISTS monthly (
+    month TEXT PRIMARY KEY,     -- YYYY-MM
+    md TEXT NOT NULL,
+    days TEXT,                  -- JSON list of the journal dates it summarizes
+    obsidian_path TEXT,
+    updated_ts REAL
+);
 CREATE TABLE IF NOT EXISTS transcript_fixes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     meeting_id TEXT,
@@ -366,6 +373,7 @@ class Store:
         with self.lock:
             self.db.execute("UPDATE meetings SET obsidian_path=? WHERE obsidian_path=?", (new, old))
             self.db.execute("UPDATE daily SET obsidian_path=? WHERE obsidian_path=?", (new, old))
+            self.db.execute("UPDATE monthly SET obsidian_path=? WHERE obsidian_path=?", (new, old))
             for r in self.db.execute("SELECT date, result FROM day_notes WHERE result IS NOT NULL").fetchall():
                 res = json.loads(r["result"])
                 if isinstance(res, dict) and res.get("path") == old:
@@ -373,6 +381,22 @@ class Store:
                     self.db.execute("UPDATE day_notes SET result=? WHERE date=?",
                                     (json.dumps(res, ensure_ascii=False), r["date"]))
             self.db.commit()
+
+    # ---------- monthly summary ----------
+    def save_monthly(self, month, md, days, obsidian_path):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO monthly (month, md, days, obsidian_path, updated_ts) VALUES (?,?,?,?,?)",
+                            (month, md, json.dumps(days), obsidian_path, time.time()))
+            self.db.commit()
+
+    def get_monthly(self, month):
+        with self.lock:
+            row = self.db.execute("SELECT * FROM monthly WHERE month=?", (month,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["days"] = json.loads(d["days"] or "[]")
+        return d
 
     def dailies_before(self, day, n):
         """The n most recent journals before `day` (newest first), as context for a new one."""
