@@ -161,7 +161,11 @@ class Sync:
         self.on_change("daily", day, path)
 
     def daily_edited(self, day):
-        t = next((t for t in self.store.tracked() if t["kind"] == "daily" and t["ref"] == day), None)
+        return self.file_edited("daily", day)
+
+    def file_edited(self, kind, ref):
+        """True if the app's file for (kind, ref) was changed in Obsidian (so it is not rewritten automatically)."""
+        t = next((t for t in self.store.tracked() if t["kind"] == kind and t["ref"] == ref), None)
         return bool(t and (t["edited"] or self.user_edited(t["path"])))
 
     # ---------- watcher ----------

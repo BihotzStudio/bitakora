@@ -22,6 +22,7 @@ import briefs
 import chat
 import config
 import daily
+import monthly
 import daynotes
 import finalpass
 import glossary
@@ -49,6 +50,7 @@ async def lifespan(_app):
     bg(finalpass.cleanup_old_audio)
     bg(resume_pending)
     bg(daily_worker)
+    bg(monthly_watch)
     bg(sync.run_forever)
     bg(day_notes_worker)
     bg(briefs_worker)
@@ -358,12 +360,22 @@ def request_daily(day_iso, force=False):
         hub.emit("daily", {"date": day_iso, "state": "queued"})
 
 
+def request_monthly(month, force=False):
+    """Queues (re)generation of a month's summary ('YYYY-MM') behind the journals already queued (same worker:
+    one model job at a time, and the month's last journals are written first). Automatic requests skip a summary
+    the user edited in Obsidian; force (the button) does not."""
+    request_daily(month, force)
+
+
 def daily_worker():
     while True:
         day_iso = daily_queue.get()
         try:
             while recorder.recording or enhancing or vault_maintenance.RUNNING.locked():
                 time.sleep(10)
+            if len(day_iso) == 7:  # 'YYYY-MM': a monthly summary
+                run_monthly(day_iso)
+                continue
             if day_iso not in daily_forced and sync.daily_edited(day_iso):
                 print(f"diario {day_iso}: editado en Obsidian, no se regenera solo", flush=True)
                 hub.emit("daily", {"date": day_iso, "state": "skipped"})
@@ -381,6 +393,38 @@ def daily_worker():
             hub.emit("daily", {"date": day_iso, "state": "error", "message": str(e)})
         finally:
             daily_pending.discard(day_iso)
+
+
+def run_monthly(month):
+    try:
+        if month not in daily_forced and sync.file_edited("monthly", month):
+            print(f"resumen {month}: editado en Obsidian, no se regenera solo", flush=True)
+            hub.emit("monthly", {"month": month, "state": "skipped"})
+            return
+        daily_forced.discard(month)
+        hub.emit("monthly", {"month": month, "state": "running"})
+        rec = monthly.generate(store, month, io=sync.io())
+        if rec and rec.get("obsidian_path"):
+            knowledge.index_file(rec["obsidian_path"])
+        print(f"resumen {month}: {'generado' if rec else 'sin diarios'}", flush=True)
+        hub.emit("monthly", {"month": month, "state": "done"})
+    except Exception as e:
+        traceback.print_exc()
+        hub.emit("monthly", {"month": month, "state": "error", "message": str(e)})
+
+
+def monthly_watch():
+    """Once a month is over, its summary is written by itself (checked hourly, so a month change while the app
+    is open counts too). Only the month just finished: older months are generated from the button."""
+    time.sleep(120)  # after the startup backfill of missing journals has been queued
+    while True:
+        try:
+            last = monthly.month_key(monthly.previous(date.today().replace(day=1)))
+            if not store.get_monthly(last) and last not in daily_pending and monthly.journals_of(store, last):
+                request_monthly(last)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(3600)
 
 
 day_notes_busy = threading.Lock()
@@ -1167,6 +1211,46 @@ def daily_get(day: str):
         "pending": day in daily_pending,
         "can_generate": daily.day_has_content(store, d),
     }
+
+
+def _month(month):
+    try:
+        return monthly.parse_month(month)
+    except ValueError:
+        raise HTTPException(400, "Mes no válido")
+
+
+@app.get("/monthly")
+def monthly_list():
+    """Months with journals, newest first, with whether their summary exists."""
+    months = {}
+    for d in store.all_dailies():
+        months[d[:7]] = months.get(d[:7], 0) + 1
+    return [{"month": m, "days": n, "generated": store.get_monthly(m) is not None}
+            for m, n in sorted(months.items(), reverse=True)]
+
+
+@app.get("/monthly/{month}")
+def monthly_get(month: str):
+    first = _month(month)
+    rec = store.get_monthly(month) or {}
+    journals = monthly.journals_of(store, month)
+    newest = max((j.get("updated_ts") or 0 for j in journals), default=0)
+    return {
+        "month": month, "label": monthly.label(first), "md": rec.get("md"), "obsidian_path": rec.get("obsidian_path"),
+        "days": [j["date"] for j in journals],
+        # Out of date: a journal of the month was added or rewritten after the summary.
+        "stale": bool(rec) and (rec["days"] != [j["date"] for j in journals] or newest > (rec.get("updated_ts") or 0)),
+        "pending": month in daily_pending,
+        "can_generate": bool(journals),
+    }
+
+
+@app.post("/monthly/{month}/generate")
+def monthly_generate(month: str):
+    _month(month)
+    request_monthly(month, force=True)
+    return {"ok": True}
 
 
 @app.post("/daily/{day}/generate")
