@@ -266,6 +266,10 @@ export default function App() {
         setDailyKey((k) => k + 1);
         if (data.state === 'error') pushToast({ key: `daily-${data.date}`, kind: 'error', title: 'Error al escribir el diario', body: data.message });
         break;
+      case 'monthly':
+        setDailyKey((k) => k + 1);
+        if (data.state === 'error') pushToast({ key: `monthly-${data.month}`, kind: 'error', title: 'Error al escribir el resumen del mes', body: data.message });
+        break;
       case 'model_download':
         // A model chosen in Ajustes (or missing) is being downloaded: one toast per model, updated in place.
         if (data.state === 'downloading') {

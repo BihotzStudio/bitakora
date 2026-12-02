@@ -222,7 +222,7 @@ En Ajustes pulsa **Conectar Outlook**: se abre el navegador, inicias sesión con
 
 ### Sincronización con Obsidian (en los dos sentidos)
 
-- **Cómo detecta tus cambios:** la app guarda una huella de cada archivo que escribe (notas, transcripciones y diarios) y comprueba el vault cada 30 s. Si un archivo ya no coincide con esa huella, es que lo has editado en Obsidian.
+- **Cómo detecta tus cambios:** la app guarda una huella de cada archivo que escribe (notas, transcripciones, diarios y resúmenes mensuales) y comprueba el vault cada 30 s. Si un archivo ya no coincide con esa huella, es que lo has editado en Obsidian.
 - **Notas de reunión editadas en Obsidian:** tus cambios se importan a la app (título, resumen, decisiones, notas y tareas marcadas `- [x]`). Las propiedades y etiquetas que añadas se conservan siempre, y las secciones `##` propias que añadas dentro de «Notas», también.
 - **Cambios desde la app:** marcar tareas, renombrar o nombrar voces importa primero lo que hayas editado y después reescribe la nota con todo. Si editas lo mismo en los dos sitios a la vez, la app carga tu versión de Obsidian y te avisa, en lugar de pisarla.
 - **Regenerar notas:** se reemplazan las notas a propósito. Si las habías editado en Obsidian, la app te avisa antes y guarda una copia en `%APPDATA%\Bitakora\obsidian_backups`.
@@ -254,6 +254,7 @@ En Ajustes pulsa **Conectar Outlook**: se abre el navegador, inicias sesión con
 - Con las flechas ‹ › saltas entre los días que tuvieron reuniones.
 - Se regenera solo cuando terminan las notas de una reunión de ese día, o cuando pones nombre a una voz. También se puede regenerar a mano.
 - Se guarda en Obsidian en `Diario/AAAA/MM/AAAA-MM-DD.md`, con enlaces al diario anterior y siguiente que existan y a cada reunión. El chat lo usa como fuente; los avisos en directo, no (apuntan a la reunión original).
+- **Resumen mensual:** arriba del Diario, la pestaña **Mes** cuenta el mes como una historia a partir de sus diarios: «El hilo conductor» (lo que marcó el mes), de 3 a 6 secciones por tema en prosa (qué pasó, qué se decidió y cómo queda) y un cierre «En pocas palabras». Se escribe solo al empezar el mes siguiente; el del mes en curso, o uno anterior, se genera a mano con «Generar». Si después cambian diarios de ese mes, avisa para regenerarlo. Se guarda en `Diario/AAAA/MM/Resumen de <mes> AAAA.md`; si lo editas en Obsidian, ya no se reescribe solo.
 
 ### Medir la precisión (WER)
 
